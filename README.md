@@ -4,10 +4,10 @@ Hệ thống **Siêu Trợ Lý AI chạy cục bộ / mạng nội bộ** đư�
 
 ## Tính năng cốt lõi
 
-1. **Học một lần — Không bao giờ đọc lại toàn bộ tệp (Zero-Re-Read Hybrid RAG)**
-   - Hỗ trợ đa định dạng: **PDF** (cả bản chữ & bản quét/scan tự động OCR), **Word (`.docx`)**, **Excel (`.xlsx`, `.csv`)**, **Ảnh (`.jpg`, `.png`, `.webp`)**, **Video (`.mp4`, `.mov`, `.webm`)**, **Âm thanh (`.mp3`, `.wav`, `.m4a`)**, **Văn bản (`.txt`, `.md`)**.
-   - Khi tải lên, hệ thống trích xuất nội dung (giữ nguyên số trang, tên sheet, tiêu đề cột, bảng biểu, mốc thời gian), chia đoạn tri thức, tạo vector ngữ nghĩa + lập chỉ mục toàn văn SQLite FTS5 (hỗ trợ cả tiếng Việt có dấu và không dấu).
-   - Khi đặt câu hỏi, hệ thống chỉ lọc đúng 5–6 đoạn liên quan nhất trong vài mili-giây thay vì đọc lại cả kho tài liệu — giúp phản hồi siêu nhanh và tiết kiệm **90–99% token**.
+1. **Chuẩn hóa mọi tài liệu sang Markdown (`.md`) bằng `datalab-to/marker` — Học 1 lần, không đọc lại**
+   - Hỗ trợ đa định dạng: **PDF** (chuyển đổi bằng [`datalab-to/marker`](https://github.com/datalab-to/marker) chế độ CPU ONNX `fast` — giữ nguyên bảng biểu, thứ tự đọc nhiều cột, tự OCR bản scan/lỗi font), **Word (`.docx`)** (bảo toàn bảng gộp, hộp chữ textbox, header/footer), **Excel (`.xlsx`, `.xlsm`, `.csv`)** (giải toàn bộ ô gộp `merged_cells`, gộp tiêu đề bảng nhiều tầng), **PowerPoint (`.pptx`)**, **HTML**, **Ảnh**, **Video**, **Âm thanh**, **TXT/MD**.
+   - Mọi tệp đều được chuyển thành tệp **Markdown (`.md`) chuẩn hóa** lưu trong `data/markdown/` để bạn có thể **Xem định dạng bảng / Chỉnh sửa trực tiếp / Tải `.md` / Học lại chỉ mục** ngay trên giao diện.
+   - Bộ chia đoạn tri thức thông minh (Table-Safe Markdown Chunking) không bao giờ cắt đôi bảng mà làm mất dòng tiêu đề cột; mỗi câu hỏi chỉ lọc 5–6 đoạn liên quan nhất trong vài mili-giây, tiết kiệm **90–99% token**.
    - Tự động nhận diện trùng lặp bằng mã băm SHA-256 (không học lặp cùng một tệp).
 
 2. **Cơ chế xác thực 2 mức minh bạch (Tích Xanh vs Tích Vàng)**

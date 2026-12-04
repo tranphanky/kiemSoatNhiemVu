@@ -8,6 +8,9 @@ if [ ! -d ".venv" ]; then
   python3 -m venv .venv
   .venv/bin/pip install --upgrade pip
   .venv/bin/pip install -r requirements.txt
+elif ! .venv/bin/python -c "import marker, pptx" >/dev/null 2>&1; then
+  echo ">>> Phát hiện thư viện mới (datalab-to/marker, python-pptx) — đang tự động cập nhật..."
+  .venv/bin/pip install -r requirements.txt
 fi
 
 PORT="${PORT:-8000}"

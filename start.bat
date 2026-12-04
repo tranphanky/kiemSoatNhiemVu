@@ -7,6 +7,12 @@ if not exist ".venv" (
     python -m venv .venv
     .venv\Scripts\pip install --upgrade pip
     .venv\Scripts\pip install -r requirements.txt
+) else (
+    .venv\Scripts\python -c "import marker, pptx" >nul 2>&1
+    if errorlevel 1 (
+        echo ^>^>^> Phat hien thu vien moi (datalab-to/marker, python-pptx) - dang tu dong cap nhat...
+        .venv\Scripts\pip install -r requirements.txt
+    )
 )
 
 echo.

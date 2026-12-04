@@ -17,7 +17,8 @@ from app.ai_provider import AIProvider
 from app.config import ALL_SUPPORTED_EXTS, DOCUMENT_TYPES, STATIC_DIR
 from app.database import Database
 from app.document_studio import build_nd30_docx_bytes, generate_official_document
-from app.ingestion import ingest_uploaded_file
+from app.ingestion import ingest_uploaded_file, update_document_markdown_and_reindex
+from app.markdown_converter import is_marker_available
 from app.retrieval import hybrid_search
 from app.sample_data import load_sample_knowledge
 from app.verification import answer_question
@@ -65,6 +66,10 @@ class DraftUpdateRequest(BaseModel):
     structured: dict[str, Any] | None = None
 
 
+class MarkdownUpdateRequest(BaseModel):
+    markdown: str = Field(..., min_length=1)
+
+
 class SettingsUpdateRequest(BaseModel):
     provider: str | None = None
     gemini_api_key: str | None = None
@@ -79,6 +84,10 @@ class SettingsUpdateRequest(BaseModel):
     openai_base_url: str | None = None
     openai_model: str | None = None
     openai_embedding_model: str | None = None
+    converter_engine: str | None = None
+    marker_mode: str | None = None
+    marker_use_llm: str | None = None
+    marker_force_ocr: str | None = None
     top_k_chunks: str | None = None
     chunk_size: str | None = None
     chunk_overlap: str | None = None
@@ -140,6 +149,7 @@ async def health():
         "ai_ready": ai.has_api_key,
         "provider": ai.provider,
         "model": ai.active_model_label,
+        "marker": is_marker_available(),
         "stats": db.get_kb_stats(),
     }
 
@@ -158,6 +168,7 @@ async def bootstrap():
         "drafts": db.list_drafts(),
         "daily_usage": db.get_daily_usage(),
         "cache_stats": db.get_cache_stats(),
+        "marker_status": is_marker_available(),
     }
 
 
@@ -222,17 +233,69 @@ async def get_document_chunks(doc_id: int):
     return {"document": doc, "chunks": db.get_document_chunks(doc_id)}
 
 
+@app.get("/api/documents/{doc_id}/markdown")
+async def get_document_markdown(doc_id: int):
+    data = db.get_document_markdown(doc_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    return data
+
+
+@app.put("/api/documents/{doc_id}/markdown")
+async def save_document_markdown(doc_id: int, req: MarkdownUpdateRequest):
+    try:
+        result = await update_document_markdown_and_reindex(
+            db=db,
+            doc_id=doc_id,
+            new_markdown=req.markdown,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        **result,
+        "documents": db.list_documents(),
+        "stats": db.get_kb_stats(),
+    }
+
+
+@app.get("/api/documents/{doc_id}/download-markdown")
+async def download_document_markdown(doc_id: int):
+    data = db.get_document_markdown(doc_id)
+    if not data:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    doc = data["document"]
+    md_bytes = (data["markdown"] or "").encode("utf-8")
+    stem = Path(doc["filename"]).stem or "tai_lieu"
+    safe_stem = re.sub(r"[^\w\-\sÀ-ỹĐđ]", "_", stem).strip() or "tai_lieu"
+    filename = f"{safe_stem}.md"
+    ascii_fallback = re.sub(r"[^\x20-\x7E]", "_", filename)
+
+    return StreamingResponse(
+        io.BytesIO(md_bytes),
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_fallback}"; '
+                f"filename*=UTF-8''{quote(filename)}"
+            )
+        },
+    )
+
+
 @app.delete("/api/documents/{doc_id}")
 async def delete_document(doc_id: int):
     removed = db.delete_document(doc_id)
     if not removed:
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
-    stored = Path(removed.get("stored_path", ""))
-    if stored.exists() and stored.is_file():
-        try:
-            stored.unlink()
-        except OSError:
-            pass
+    for path_key in ("stored_path", "markdown_path"):
+        p_str = removed.get(path_key, "")
+        if p_str:
+            p = Path(p_str)
+            if p.exists() and p.is_file():
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
     return {"deleted": True, "id": doc_id, "stats": db.get_kb_stats()}
 
 

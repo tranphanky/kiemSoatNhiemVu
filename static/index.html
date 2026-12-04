@@ -298,8 +298,8 @@
 
             <!-- Upload Card -->
             <div class="panel-card">
-              <h2 class="panel-title">Tải tài liệu cho Siêu Trợ Lý học</h2>
-              <p class="panel-subtitle">Tài liệu tải lên sẽ được trích xuất chữ, bảng biểu, OCR ảnh hoặc bóc băng video/audio <strong>một lần duy nhất</strong> rồi lưu vĩnh viễn vào cơ sở tri thức.</p>
+              <h2 class="panel-title">Tải tài liệu cho Siêu Trợ Lý học (Chuẩn hóa sang Markdown .md)</h2>
+              <p class="panel-subtitle">Mọi tệp tải lên sẽ được <strong>tự động chuyển sang Markdown (.md)</strong> bằng <strong>datalab-to/marker</strong> &amp; bộ đọc giải ô gộp (bảo toàn 100% bảng biểu, tiêu đề, số liệu), lưu thành tệp `.md` chuẩn để bạn xem/sửa bất kỳ lúc nào rồi lập chỉ mục tri thức.</p>
 
               <div class="upload-zone" id="upload-zone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả tệp tài liệu">
                 <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -309,7 +309,7 @@
                 </svg>
                 <div class="upload-zone-title">Kéo thả tệp vào đây hoặc bấm để chọn nhiều tệp</div>
                 <div class="upload-zone-formats">
-                  Hỗ trợ: <strong>PDF</strong> (cả bản scan), <strong>Word (.docx)</strong>, <strong>Excel (.xlsx, .csv)</strong>, <strong>Ảnh (.jpg, .png, .webp)</strong>, <strong>Video (.mp4, .mov, .webm)</strong>, <strong>Âm thanh (.mp3, .wav, .m4a)</strong>, <strong>TXT/MD</strong>
+                  Hỗ trợ: <strong>PDF</strong> (Marker + OCR bản scan), <strong>Word (.docx)</strong>, <strong>Excel (.xlsx, .csv)</strong>, <strong>PowerPoint (.pptx)</strong>, <strong>HTML</strong>, <strong>Ảnh (.jpg, .png, .webp)</strong>, <strong>Video (.mp4, .mov)</strong>, <strong>Âm thanh (.mp3, .wav)</strong>, <strong>TXT/MD</strong>
                 </div>
                 <input type="file" id="file-input" multiple class="hidden" />
               </div>
@@ -544,6 +544,42 @@
                   </div>
                 </div>
 
+                <div style="border-top: 1px solid var(--border-subtle); padding-top: 14px; margin-top: 8px; margin-bottom: 12px;">
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+                    <strong style="font-size: 13.5px;">Bộ chuyển đổi Tài liệu → Markdown (datalab-to/marker)</strong>
+                    <span id="marker-status-pill" class="status-pill ready" style="font-size: 11.5px;">Đang kiểm tra Marker...</span>
+                  </div>
+                  <div class="form-two-col">
+                    <div class="field-group">
+                      <label class="field-label" for="set-converter-engine">Chiến lược chuyển đổi sang .md</label>
+                      <select class="select" id="set-converter-engine">
+                        <option value="auto">Tự động tối ưu (Marker cho PDF/Ảnh + Giải ô gộp Excel/Word)</option>
+                        <option value="marker_all">Ưu tiên Marker cho tất cả định dạng</option>
+                        <option value="native">Chỉ dùng bộ chuyển đổi nhẹ tích hợp</option>
+                      </select>
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" for="set-marker-mode">Chế độ Marker</label>
+                      <select class="select" id="set-marker-mode">
+                        <option value="fast">fast — CPU ONNX nhanh, không cần GPU (Khuyên dùng)</option>
+                        <option value="no_ocr">no_ocr — Siêu nhanh cho PDF văn bản gốc</option>
+                        <option value="balanced">balanced — Kết hợp VLM cho bảng/scan khó</option>
+                        <option value="vllm">vllm — Full Surya VLM (cần GPU hoặc llama.cpp)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div style="display: flex; gap: 16px; flex-wrap: wrap;">
+                    <label style="display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px;">
+                      <input type="checkbox" id="set-marker-force-ocr" style="accent-color: var(--brand-600);" />
+                      <span>Bắt buộc OCR (khắc phục PDF lỗi font cũ TCVN3/VNI)</span>
+                    </label>
+                    <label style="display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px;">
+                      <input type="checkbox" id="set-marker-use-llm" style="accent-color: var(--brand-600);" />
+                      <span>Dùng thêm Gemini hỗ trợ Marker ghép bảng phức tạp</span>
+                    </label>
+                  </div>
+                </div>
+
                 <div class="form-two-col" style="border-top: 1px solid var(--border-subtle); padding-top: 14px; margin-top: 6px;">
                   <div class="field-group">
                     <label class="field-label" for="set-top-k">Số đoạn tri thức tối đa mỗi câu hỏi</label>
@@ -552,7 +588,7 @@
                   </div>
                   <div class="field-group">
                     <label class="field-label" for="set-chunk-size">Độ dài mỗi đoạn tri thức (ký tự)</label>
-                    <input class="input" id="set-chunk-size" type="number" min="400" max="2000" value="900" />
+                    <input class="input" id="set-chunk-size" type="number" min="400" max="2400" value="1100" />
                     <div class="field-hint">Áp dụng cho tài liệu tải lên mới.</div>
                   </div>
                 </div>
@@ -604,6 +640,28 @@
         <button class="btn btn-secondary btn-sm" id="btn-close-modal" type="button">Đóng</button>
       </div>
       <div class="modal-body" id="chunks-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Modal: View & Edit Converted Markdown (.md) -->
+  <div class="modal-backdrop" id="markdown-modal" role="dialog" aria-modal="true" aria-labelledby="md-modal-title">
+    <div class="modal-card" style="max-width: 920px; max-height: 90vh;">
+      <div class="modal-header">
+        <div style="min-width: 0;">
+          <strong id="md-modal-title" style="font-size: 15.5px;">Bản chuẩn hóa Markdown (.md)</strong>
+          <div id="md-modal-sub" style="font-size: 12.5px; color: var(--text-muted);"></div>
+        </div>
+        <div class="header-actions">
+          <button class="btn btn-secondary btn-sm" id="btn-md-toggle-view" type="button">Chế độ Sửa mã .md</button>
+          <button class="btn btn-secondary btn-sm" id="btn-md-download" type="button">Tải file .md</button>
+          <button class="btn btn-primary btn-sm hidden" id="btn-md-save-reindex" type="button">Lưu &amp; Học lại chỉ mục</button>
+          <button class="btn btn-ghost btn-sm" id="btn-close-md-modal" type="button">Đóng</button>
+        </div>
+      </div>
+      <div class="modal-body" style="padding: 16px 20px;">
+        <div id="md-rendered-view" class="msg-body" style="padding: 0; overflow-x: auto;"></div>
+        <textarea id="md-raw-editor" class="textarea hidden" rows="20" style="font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.55; min-height: 460px;"></textarea>
+      </div>
     </div>
   </div>
 

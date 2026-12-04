@@ -372,3 +372,132 @@ def test_qa_cache_hit_and_auto_invalidation(temp_db: Database):
     assert sig2 != sig1
     assert temp_db.get_cached_qa("k1", sig2) is None
 
+
+def test_excel_merged_cells_lossless_markdown(tmp_path: Path):
+    from app.markdown_converter import excel_to_markdown
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "TiemChung"
+    # Multi-row Vietnamese report preamble
+    ws["A1"] = "TRẠM Y TẾ XÃ AN BÌNH"
+    ws.merge_cells("A1:D1")
+    ws["A2"] = "BÁO CÁO KẾT QUẢ TIÊM CHỦNG THÁNG 12"
+    ws.merge_cells("A2:D2")
+
+    # Stacked merged group header (rows 4-5)
+    ws["A4"] = "Thôn"
+    ws.merge_cells("A4:A5")
+    ws["B4"] = "Loại vắc xin"
+    ws.merge_cells("B4:B5")
+    ws["C4"] = "Kết quả tiêm"
+    ws.merge_cells("C4:D4")
+    ws["C5"] = "Chỉ tiêu"
+    ws["D5"] = "Đã tiêm"
+
+    # Vertically merged row group label ("Thôn 1" spans rows 6-7)
+    ws["A6"] = "Thôn 1"
+    ws.merge_cells("A6:A7")
+    ws["B6"] = "5 trong 1"
+    ws["C6"] = 30
+    ws["D6"] = 29
+    ws["B7"] = "Sởi"
+    ws["C7"] = 25
+    ws["D7"] = 25
+
+    xlsx_path = tmp_path / "merged_report.xlsx"
+    wb.save(xlsx_path)
+
+    md, method = excel_to_markdown(xlsx_path)
+    assert "Sheet: TiemChung" in md
+    assert "TRẠM Y TẾ XÃ AN BÌNH" in md
+    assert "Kết quả tiêm - Chỉ tiêu" in md
+    assert "Kết quả tiêm - Đã tiêm" in md
+    # Both rows under merged "Thôn 1" must explicitly carry "Thôn 1"
+    assert md.count("| Thôn 1 |") == 2
+    assert "| Thôn 1 | Sởi | 25 | 25 |" in md
+
+
+def test_markdown_table_safe_chunking_repeats_header():
+    from app.ingestion import chunk_markdown
+
+    rows = [
+        "# Sheet: DanhMucThuoc",
+        "",
+        "| STT | Tên thuốc | Liều dùng | Tồn kho |",
+        "| --- | --- | --- | --- |",
+    ]
+    for i in range(1, 31):
+        rows.append(f"| {i} | Thuốc thiết yếu số {i:02d} dùng tại Trạm | 1 viên x 2 lần/ngày | {i * 10} hộp |")
+    md_text = "\n".join(rows)
+
+    chunks = chunk_markdown(md_text, chunk_size=480, overlap=80)
+    assert len(chunks) >= 3
+    table_chunks = [c for c in chunks if "Thuốc thiết yếu số" in c["content"]]
+    assert len(table_chunks) >= 3
+    # Every split chunk containing table rows MUST retain the header row!
+    for ch in table_chunks:
+        assert "| STT | Tên thuốc | Liều dùng | Tồn kho |" in ch["content"]
+        assert "| --- | --- | --- | --- |" in ch["content"]
+    # Zero dropped rows: all 30 drugs must exist across chunks
+    combined = "\n".join(c["content"] for c in chunks)
+    for i in range(1, 31):
+        assert f"Thuốc thiết yếu số {i:02d}" in combined
+
+
+def test_marker_availability_and_pagination_normalizer():
+    from app.markdown_converter import _normalize_marker_markdown, is_marker_available
+
+    status = is_marker_available()
+    assert status["available"] is True
+
+    raw = "{0}\n" + ("-" * 48) + "\n\nNội dung trang một\n\n{1}\n" + ("-" * 48) + "\n\nNội dung trang hai"
+    norm = _normalize_marker_markdown(raw)
+    assert "## Trang 1" in norm
+    assert "## Trang 2" in norm
+    assert "Nội dung trang một" in norm
+    assert "Nội dung trang hai" in norm
+
+
+def test_document_markdown_view_edit_download_and_reindex(tmp_path: Path, monkeypatch):
+    test_db = Database(tmp_path / "md_api_test.db")
+    monkeypatch.setattr(main_module, "db", test_db)
+    client = TestClient(main_module.app)
+
+    # Upload an Excel file -> auto-converted to Markdown (.md)
+    files = {
+        "files": (
+            "Bao_cao_ton_kho.xlsx",
+            _make_sample_xlsx_bytes(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    }
+    up = client.post("/api/documents/upload", files=files, data={"category": "Báo cáo & Số liệu"})
+    assert up.status_code == 200
+    doc = up.json()["results"][0]["document"]
+    doc_id = doc["id"]
+    assert doc["has_markdown"] is True
+
+    # GET Markdown
+    md_res = client.get(f"/api/documents/{doc_id}/markdown")
+    assert md_res.status_code == 200
+    md_text = md_res.json()["markdown"]
+    assert "96%" in md_text
+    assert "| STT |" in md_text
+
+    # Download .md file
+    dl_res = client.get(f"/api/documents/{doc_id}/download-markdown")
+    assert dl_res.status_code == 200
+    assert "text/markdown" in dl_res.headers["content-type"]
+    assert b"96%" in dl_res.content
+
+    # Edit Markdown & Re-index -> new figure immediately searchable
+    edited_md = md_text.replace("96%", "98.5%")
+    put_res = client.put(f"/api/documents/{doc_id}/markdown", json={"markdown": edited_md})
+    assert put_res.status_code == 200
+
+    search_res = client.post("/api/knowledge/search", json={"query": "98.5% tiêm chủng"})
+    assert search_res.status_code == 200
+    assert any("98.5%" in ch["content"] for ch in search_res.json()["chunks"])
+
+

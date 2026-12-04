@@ -10,17 +10,20 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("TYT_DATA_DIR", BASE_DIR / "data"))
 UPLOAD_DIR = DATA_DIR / "uploads"
+MARKDOWN_DIR = DATA_DIR / "markdown"
 EXPORT_DIR = DATA_DIR / "exports"
 DB_PATH = DATA_DIR / "knowledge.db"
 STATIC_DIR = BASE_DIR / "static"
 
-for _directory in (DATA_DIR, UPLOAD_DIR, EXPORT_DIR):
+for _directory in (DATA_DIR, UPLOAD_DIR, MARKDOWN_DIR, EXPORT_DIR):
     _directory.mkdir(parents=True, exist_ok=True)
 
 SUPPORTED_EXTENSIONS: dict[str, set[str]] = {
     "pdf": {".pdf"},
     "word": {".docx"},
     "excel": {".xlsx", ".xlsm", ".csv"},
+    "ppt": {".pptx"},
+    "html": {".html", ".htm"},
     "text": {".txt", ".md", ".json", ".xml"},
     "image": {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tiff"},
     "audio": {".mp3", ".wav", ".m4a", ".ogg", ".aac", ".flac"},
@@ -35,6 +38,9 @@ MIME_BY_EXT: dict[str, str] = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     ".xlsm": "application/vnd.ms-excel.sheet.macroEnabled.12",
     ".csv": "text/csv",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".html": "text/html",
+    ".htm": "text/html",
     ".txt": "text/plain",
     ".md": "text/markdown",
     ".json": "application/json",
@@ -111,9 +117,13 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "openai_base_url": "https://api.openai.com/v1",
     "openai_model": "gpt-4o-mini",
     "openai_embedding_model": "text-embedding-3-small",
+    "converter_engine": "auto",
+    "marker_mode": "fast",
+    "marker_use_llm": "false",
+    "marker_force_ocr": "false",
     "top_k_chunks": "6",
-    "chunk_size": "900",
-    "chunk_overlap": "150",
+    "chunk_size": "1100",
+    "chunk_overlap": "180",
     "strict_green_threshold": "0.95",
     "enable_qa_cache": "true",
 }

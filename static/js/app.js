@@ -19,6 +19,9 @@
     activeDraft: null,
     dailyUsage: { date: "", total_calls: 0, models: [] },
     cacheStats: { entries: 0, hits: 0 },
+    markerStatus: { available: false, version: "", message: "" },
+    activeMarkdownDocId: null,
+    isMarkdownEditMode: false,
     isSendingChat: false,
     isUploading: false,
     isGeneratingDraft: false,
@@ -580,12 +583,17 @@
             </td>
             <td>${statusHtml}</td>
             <td style="text-align: right; white-space: nowrap;">
-              ${isReady ? `<button class="btn btn-secondary btn-sm" data-inspect-doc="${d.id}" type="button">Xem tri thức</button>` : ""}
+              ${isReady ? `<button class="btn btn-primary btn-sm" data-view-md="${d.id}" type="button">Xem / Sửa .md</button>` : ""}
+              ${isReady ? `<button class="btn btn-secondary btn-sm" data-inspect-doc="${d.id}" type="button">Đoạn đã học</button>` : ""}
               <button class="btn btn-danger-ghost btn-sm" data-del-doc="${d.id}" type="button">Xóa</button>
             </td>
           </tr>`;
       })
       .join("");
+
+    tbody.querySelectorAll("[data-view-md]").forEach((btn) => {
+      btn.addEventListener("click", () => openMarkdownModal(Number(btn.dataset.viewMd)));
+    });
 
     tbody.querySelectorAll("[data-inspect-doc]").forEach((btn) => {
       btn.addEventListener("click", () => openChunksModal(Number(btn.dataset.inspectDoc)));
@@ -607,6 +615,75 @@
         }
       });
     });
+  }
+
+  async function openMarkdownModal(docId) {
+    try {
+      const data = await api(`/api/documents/${docId}/markdown`);
+      const doc = data.document;
+      const md = data.markdown || "";
+      state.activeMarkdownDocId = docId;
+      state.isMarkdownEditMode = false;
+
+      $("md-modal-title").textContent = `${doc.filename} → Markdown (.md)`;
+      $("md-modal-sub").textContent = `${doc.extraction_method || ""} • ${formatNumber(md.length)} ký tự • ${doc.chunk_count} đoạn tri thức`;
+      $("md-raw-editor").value = md;
+      $("md-rendered-view").innerHTML = renderMarkdown(md);
+      $("md-rendered-view").classList.remove("hidden");
+      $("md-raw-editor").classList.add("hidden");
+      $("btn-md-save-reindex").classList.add("hidden");
+      $("btn-md-toggle-view").textContent = "Chế độ Sửa mã .md";
+      $("markdown-modal").classList.add("open");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  function toggleMarkdownEditMode() {
+    state.isMarkdownEditMode = !state.isMarkdownEditMode;
+    if (state.isMarkdownEditMode) {
+      $("md-rendered-view").classList.add("hidden");
+      $("md-raw-editor").classList.remove("hidden");
+      $("btn-md-save-reindex").classList.remove("hidden");
+      $("btn-md-toggle-view").textContent = "Xem định dạng bảng";
+    } else {
+      const latestMd = $("md-raw-editor").value;
+      $("md-rendered-view").innerHTML = renderMarkdown(latestMd);
+      $("md-rendered-view").classList.remove("hidden");
+      $("md-raw-editor").classList.add("hidden");
+      $("btn-md-save-reindex").classList.add("hidden");
+      $("btn-md-toggle-view").textContent = "Chế độ Sửa mã .md";
+    }
+  }
+
+  async function saveMarkdownAndReindex() {
+    if (!state.activeMarkdownDocId) return;
+    const btn = $("btn-md-save-reindex");
+    const newMd = $("md-raw-editor").value.trim();
+    if (!newMd) {
+      showToast("Nội dung Markdown không được để trống.", "error");
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = "Đang học lại chỉ mục...";
+    try {
+      const data = await api(`/api/documents/${state.activeMarkdownDocId}/markdown`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ markdown: newMd }),
+      });
+      state.documents = data.documents || state.documents;
+      state.stats = data.stats || state.stats;
+      $("md-rendered-view").innerHTML = renderMarkdown(newMd);
+      renderDocumentsTable();
+      renderGlobalStatus();
+      showToast(data.message || "Đã lưu Markdown và học lại chỉ mục!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Lưu & Học lại chỉ mục";
+    }
   }
 
   async function openChunksModal(docId) {
@@ -638,7 +715,7 @@
     if (!fileList || !fileList.length || state.isUploading) return;
     state.isUploading = true;
     const progressEl = $("upload-progress-text");
-    progressEl.textContent = `Đang đọc, trích xuất và lập chỉ mục ${fileList.length} tệp (học một lần)...`;
+    progressEl.textContent = `Đang chuyển đổi ${fileList.length} tệp sang chuẩn Markdown (.md) bằng Marker & lập chỉ mục...`;
 
     const formData = new FormData();
     for (const file of fileList) {
@@ -999,12 +1076,30 @@
     $("set-chain-draft").value = s.gemini_draft_chain || "";
     $("set-chain-media").value = s.gemini_media_chain || "";
     $("set-chain-summary").value = s.gemini_summary_chain || "";
+    $("set-converter-engine").value = s.converter_engine || "auto";
+    $("set-marker-mode").value = s.marker_mode || "fast";
+    $("set-marker-force-ocr").checked = String(s.marker_force_ocr ?? "false").toLowerCase() === "true";
+    $("set-marker-use-llm").checked = String(s.marker_use_llm ?? "false").toLowerCase() === "true";
     $("set-enable-cache").checked = String(s.enable_qa_cache ?? "true").toLowerCase() === "true";
     $("set-openai-base").value = s.openai_base_url || "https://api.openai.com/v1";
     $("set-openai-model").value = s.openai_model || "gpt-4o-mini";
     $("set-openai-embed").value = s.openai_embedding_model || "text-embedding-3-small";
     $("set-top-k").value = s.top_k_chunks || "6";
-    $("set-chunk-size").value = s.chunk_size || "900";
+    $("set-chunk-size").value = s.chunk_size || "1100";
+
+    const ms = state.markerStatus || {};
+    const pill = $("marker-status-pill");
+    if (pill) {
+      if (ms.available) {
+        pill.className = "status-pill ready";
+        pill.textContent = `Marker ${ms.version || ""} sẵn sàng`;
+        pill.title = ms.message || "";
+      } else {
+        pill.className = "status-pill error";
+        pill.textContent = "Chưa cài marker-pdf";
+        pill.title = ms.message || "";
+      }
+    }
 
     $("gemini-key-status").textContent = s.gemini_api_key_configured
       ? `Đã lưu khóa: ${s.gemini_api_key_masked} (để trống ô trên nếu không muốn thay đổi)`
@@ -1126,6 +1221,10 @@
         gemini_draft_chain: $("set-chain-draft").value.trim(),
         gemini_media_chain: $("set-chain-media").value.trim(),
         gemini_summary_chain: $("set-chain-summary").value.trim(),
+        converter_engine: $("set-converter-engine").value,
+        marker_mode: $("set-marker-mode").value,
+        marker_force_ocr: $("set-marker-force-ocr").checked ? "true" : "false",
+        marker_use_llm: $("set-marker-use-llm").checked ? "true" : "false",
         enable_qa_cache: $("set-enable-cache").checked ? "true" : "false",
         openai_api_key: $("set-openai-key").value.trim(),
         openai_base_url: $("set-openai-base").value.trim(),
@@ -1300,6 +1399,16 @@
     $("chunks-modal").addEventListener("click", (e) => {
       if (e.target.id === "chunks-modal") $("chunks-modal").classList.remove("open");
     });
+    $("btn-close-md-modal").addEventListener("click", () => $("markdown-modal").classList.remove("open"));
+    $("markdown-modal").addEventListener("click", (e) => {
+      if (e.target.id === "markdown-modal") $("markdown-modal").classList.remove("open");
+    });
+    $("btn-md-toggle-view").addEventListener("click", toggleMarkdownEditMode);
+    $("btn-md-save-reindex").addEventListener("click", saveMarkdownAndReindex);
+    $("btn-md-download").addEventListener("click", () => {
+      if (!state.activeMarkdownDocId) return;
+      window.location.href = `/api/documents/${state.activeMarkdownDocId}/download-markdown`;
+    });
 
     // Document studio
     $("draft-form").addEventListener("submit", handleGenerateDraft);
@@ -1344,6 +1453,7 @@
       state.activeDraft = state.drafts[0] || null;
       state.dailyUsage = data.daily_usage || state.dailyUsage;
       state.cacheStats = data.cache_stats || state.cacheStats;
+      state.markerStatus = data.marker_status || state.markerStatus;
 
       initDocumentTypeSelect();
       fillStationProfileForm();

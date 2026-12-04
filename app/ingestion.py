@@ -1,26 +1,15 @@
-"""Learn-once multimodal document ingestion and semantic chunking pipeline."""
+"""Markdown-First learn-once ingestion pipeline with table-safe chunking and re-indexing."""
 
 from __future__ import annotations
 
-import csv
 import hashlib
-import io
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from docx import Document as DocxDocument
-from docx.document import Document as _DocxDocType
-from docx.oxml.table import CT_Tbl
-from docx.oxml.text.paragraph import CT_P
-from docx.table import Table
-from docx.text.paragraph import Paragraph
-from openpyxl import load_workbook
-from pypdf import PdfReader
-
 from app.ai_provider import AIProvider, serialize_embedding
 from app.config import (
+    MARKDOWN_DIR,
     MIME_BY_EXT,
     UPLOAD_DIR,
     detect_file_kind,
@@ -28,307 +17,152 @@ from app.config import (
     strip_vietnamese_accents,
 )
 from app.database import Database
+from app.markdown_converter import convert_file_to_markdown
+
+_LOCATION_HEADING_RE = re.compile(
+    r"^(Trang\s+\d+|Sheet:\s*.+|Bảng\s+CSV.*|Slide\s+\d+.*|Mốc\s+\d.*|Phần\s+\d.*)",
+    re.IGNORECASE,
+)
 
 
-@dataclass
-class ExtractedSection:
-    location: str
-    section_title: str
-    text: str
+def _is_md_table_line(line: str) -> bool:
+    s = line.strip()
+    return s.startswith("|") and s.endswith("|") and s.count("|") >= 2
 
 
-IMAGE_OCR_PROMPT = """Bạn là chuyên gia số hóa tài liệu cho Trạm Y tế tại Việt Nam.
-Hãy trích xuất TOÀN BỘ nội dung trong hình ảnh này một cách CHÍNH XÁC 100%, không bỏ sót số liệu:
-1. Chép nguyên văn tất cả chữ, tiêu đề, số hiệu công văn, ngày ban hành, cơ quan ban hành, người ký, con dấu (nếu có).
-2. Nếu có bảng biểu, chuyển thành bảng Markdown giữ nguyên chính xác hàng và cột.
-3. Nếu là ảnh chụp hướng dẫn chuyên môn, đơn thuốc, phác đồ, lịch tiêm chủng, sơ đồ, thiết bị y tế: ghi rõ mọi thông số, liều lượng, mốc thời gian, lưu ý.
-4. Chia rõ các mục bằng tiêu đề Markdown (## Tên mục). Không suy diễn thông tin không có trong ảnh."""
-
-PDF_OCR_PROMPT = """Bạn là chuyên gia số hóa văn bản hành chính & y tế Việt Nam.
-Tệp PDF này là bản quét (scan). Hãy đọc và trích xuất NGUYÊN VĂN nội dung từng trang theo định dạng:
-## Trang 1
-[Nội dung đầy đủ trang 1, bảng biểu viết dạng bảng Markdown]
-## Trang 2
-[Nội dung đầy đủ trang 2...]
-Giữ nguyên 100% số văn bản, ngày tháng, chỉ tiêu, số liệu, tên đơn vị và chữ ký."""
-
-AUDIO_VIDEO_PROMPT = """Bạn là trợ lý ghi chép chuyên môn cho Trạm Y tế Việt Nam.
-Hãy phân tích và chuyển hóa toàn bộ nội dung tệp âm thanh / video này thành tài liệu tri thức có cấu trúc để lưu vào kho kiến thức (không cần xem lại video khi tra cứu):
-1. Tóm tắt tổng quan nội dung, bối cảnh, người phát biểu/hướng dẫn.
-2. Ghi chép chi tiết từng phần theo mốc thời gian (ví dụ: ## Mốc 00:00 - 02:30 | Chủ đề...).
-3. Liệt kê đầy đủ mọi số liệu, quy định, chỉ đạo, liều lượng, quy trình chuyên môn, thời hạn thực hiện và phân công nhiệm vụ được nhắc tới.
-4. Nếu là video có chữ trên màn hình/slide/bảng biểu, chép lại đầy đủ nội dung chữ và số liệu hiển thị."""
+def _is_md_table_sep(line: str) -> bool:
+    s = line.strip()
+    return bool(re.fullmatch(r"\|[\s:\-|]+\|", s)) and "-" in s
 
 
-def _iter_docx_blocks(parent: _DocxDocType):
-    """Yield paragraphs and tables from a DOCX file in true document reading order."""
-    body = parent.element.body
-    for child in body.iterchildren():
-        if isinstance(child, CT_P):
-            yield Paragraph(child, parent)
-        elif isinstance(child, CT_Tbl):
-            yield Table(child, parent)
-
-
-def _table_to_markdown(table: Table) -> str:
-    rows_text: list[list[str]] = []
-    for row in table.rows:
-        cells = [re.sub(r"\s+", " ", c.text).strip() for c in row.cells]
-        if any(cells):
-            rows_text.append(cells)
-    if not rows_text:
-        return ""
-    col_count = max(len(r) for r in rows_text)
-    normalized = [r + [""] * (col_count - len(r)) for r in rows_text]
-    header = "| " + " | ".join(normalized[0]) + " |"
-    sep = "| " + " | ".join(["---"] * col_count) + " |"
-    body_lines = ["| " + " | ".join(r) + " |" for r in normalized[1:]]
-    return "\n".join([header, sep] + body_lines)
-
-
-def _parse_markdown_sections(text: str, default_location: str) -> list[ExtractedSection]:
-    """Split markdown-structured extracted text into labeled sections."""
-    sections: list[ExtractedSection] = []
-    current_title = "Nội dung chính"
-    current_location = default_location
-    buffer: list[str] = []
-
-    for line in text.splitlines():
-        heading_match = re.match(r"^(#{1,3})\s+(.+)$", line.strip())
-        if heading_match:
-            if buffer:
-                content = "\n".join(buffer).strip()
-                if content:
-                    sections.append(ExtractedSection(current_location, current_title, content))
-                buffer = []
-            heading = heading_match.group(2).strip()
-            if re.match(r"^(Trang\s+\d+|Mốc\s+\d|Phần\s+\d)", heading, re.IGNORECASE):
-                current_location = heading
-            current_title = heading
-        else:
-            buffer.append(line)
-
-    if buffer:
-        content = "\n".join(buffer).strip()
-        if content:
-            sections.append(ExtractedSection(current_location, current_title, content))
-
-    if not sections and text.strip():
-        sections.append(ExtractedSection(default_location, "Toàn văn", text.strip()))
-    return sections
-
-
-def _extract_text_file(file_path: Path) -> tuple[list[ExtractedSection], str]:
-    raw = file_path.read_bytes()
-    decoded = ""
-    for enc in ("utf-8-sig", "utf-8", "utf-16", "cp1258", "latin-1"):
-        try:
-            decoded = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    return _parse_markdown_sections(decoded, "Toàn văn"), "Trích xuất văn bản trực tiếp"
-
-
-def _extract_docx_file(file_path: Path) -> tuple[list[ExtractedSection], str]:
-    doc = DocxDocument(str(file_path))
-    sections: list[ExtractedSection] = []
-    current_title = "Mở đầu"
-    buffer: list[str] = []
-    section_idx = 1
-
-    for block in _iter_docx_blocks(doc):
-        if isinstance(block, Paragraph):
-            txt = block.text.strip()
-            if not txt:
-                continue
-            style_name = (block.style.name or "").lower() if block.style else ""
-            is_heading = style_name.startswith("heading") or bool(
-                re.match(r"^(I|II|III|IV|V|VI|VII|VIII|IX|X|\d+)\.\s+[A-ZĐÀ-Ỹ]", txt)
-            )
-            if is_heading and buffer:
-                sections.append(
-                    ExtractedSection(f"Mục {section_idx}", current_title, "\n".join(buffer).strip())
-                )
-                section_idx += 1
-                buffer = []
-                current_title = txt[:140]
-            elif is_heading:
-                current_title = txt[:140]
-            buffer.append(txt)
-        elif isinstance(block, Table):
-            md_table = _table_to_markdown(block)
-            if md_table:
-                buffer.append(md_table)
-
-    if buffer:
-        sections.append(
-            ExtractedSection(f"Mục {section_idx}", current_title, "\n".join(buffer).strip())
-        )
-
-    return sections, "Trích xuất Word (python-docx + bảng biểu)"
-
-
-def _extract_excel_or_csv(file_path: Path) -> tuple[list[ExtractedSection], str]:
-    ext = file_path.suffix.lower()
-    sections: list[ExtractedSection] = []
-
-    if ext == ".csv":
-        raw = file_path.read_bytes()
-        text = raw.decode("utf-8-sig", errors="replace")
-        rows = list(csv.reader(io.StringIO(text)))
-        if rows:
-            sections.extend(_rows_to_sections(rows, "Bảng CSV"))
-        return sections, "Trích xuất bảng CSV"
-
-    wb = load_workbook(filename=str(file_path), read_only=True, data_only=True)
-    try:
-        for sheet_name in wb.sheetnames:
-            ws = wb[sheet_name]
-            rows: list[list[str]] = []
-            for row in ws.iter_rows(values_only=True):
-                vals = ["" if v is None else str(v).strip() for v in row]
-                if any(vals):
-                    rows.append(vals)
-            if rows:
-                sections.extend(_rows_to_sections(rows, f"Sheet: {sheet_name}"))
-    finally:
-        wb.close()
-
-    return sections, "Trích xuất Excel (openpyxl, bảo toàn tiêu đề cột)"
-
-
-def _rows_to_sections(rows: list[list[str]], sheet_label: str, rows_per_block: int = 18) -> list[ExtractedSection]:
-    """Serialize tabular data into self-contained blocks that repeat column headers."""
-    # Find the richest header row among first 5 rows
-    header_idx = 0
-    best_non_empty = 0
-    for idx, row in enumerate(rows[:5]):
-        non_empty = sum(1 for c in row if c)
-        if non_empty > best_non_empty:
-            best_non_empty = non_empty
-            header_idx = idx
-
-    preamble = rows[:header_idx]
-    headers = rows[header_idx]
-    data_rows = rows[header_idx + 1 :]
-    col_count = max(len(headers), max((len(r) for r in data_rows), default=0))
-    headers_norm = headers + [f"Cột {i+1}" for i in range(len(headers), col_count)]
-    headers_norm = [h if h else f"Cột {i+1}" for i, h in enumerate(headers_norm)]
-
-    preamble_text = "\n".join(" | ".join(c for c in r if c) for r in preamble).strip()
-    sections: list[ExtractedSection] = []
-
-    if not data_rows:
-        content = (preamble_text + "\n" if preamble_text else "") + " | ".join(headers_norm)
-        sections.append(ExtractedSection(sheet_label, sheet_label, content.strip()))
-        return sections
-
-    for start in range(0, len(data_rows), rows_per_block):
-        batch = data_rows[start : start + rows_per_block]
-        row_start_num = header_idx + 2 + start
-        row_end_num = row_start_num + len(batch) - 1
-        lines: list[str] = []
-        if preamble_text and start == 0:
-            lines.append(preamble_text)
-        lines.append("| " + " | ".join(headers_norm) + " |")
-        lines.append("| " + " | ".join(["---"] * col_count) + " |")
-        for r in batch:
-            padded = r + [""] * (col_count - len(r))
-            lines.append("| " + " | ".join(padded[:col_count]) + " |")
-        sections.append(
-            ExtractedSection(
-                location=f"{sheet_label} (dòng {row_start_num}-{row_end_num})",
-                section_title=sheet_label,
-                text="\n".join(lines),
-            )
-        )
-    return sections
-
-
-async def _extract_pdf_file(
-    file_path: Path, ai: AIProvider
-) -> tuple[list[ExtractedSection], str]:
-    reader = PdfReader(str(file_path))
-    sections: list[ExtractedSection] = []
-    total_extracted_chars = 0
-
-    for idx, page in enumerate(reader.pages, start=1):
-        txt = (page.extract_text() or "").strip()
-        txt = re.sub(r"\n{3,}", "\n\n", txt)
-        if txt:
-            total_extracted_chars += len(txt)
-            first_line = txt.splitlines()[0][:120]
-            sections.append(ExtractedSection(f"Trang {idx}", first_line, txt))
-
-    page_count = max(1, len(reader.pages))
-    # Detect scanned PDF (image-only PDF with negligible selectable text)
-    if total_extracted_chars / page_count < 35:
-        if ai.has_api_key and ai.provider == "gemini":
-            ocr_text, method = await ai.extract_from_media(
-                file_path=file_path,
-                mime_type="application/pdf",
-                file_kind="pdf",
-                prompt=PDF_OCR_PROMPT,
-            )
-            return _parse_markdown_sections(ocr_text, "PDF Scan"), f"{method} (OCR PDF bản quét)"
-        if not sections:
-            raise ValueError(
-                "Tệp PDF này là bản quét dạng ảnh (không có lớp chữ). "
-                "Vui lòng nhập Google Gemini API Key trong mục Cài đặt để hệ thống tự động OCR và học nội dung."
-            )
-
-    return sections, f"Trích xuất PDF trực tiếp ({page_count} trang)"
-
-
-def chunk_sections(
-    sections: list[ExtractedSection],
+def _split_markdown_table(
+    table_lines: list[str],
     *,
-    chunk_size: int = 900,
-    overlap: int = 150,
+    location: str,
+    section_title: str,
+    chunk_size: int,
 ) -> list[dict[str, str]]:
-    """Split extracted sections into overlapping semantic chunks preserving location metadata."""
-    result: list[dict[str, str]] = []
-    for sec in sections:
-        text = sec.text.strip()
-        if not text:
-            continue
-        if len(text) <= chunk_size:
-            result.append(
+    """Split a Markdown table cleanly by rows while ALWAYS repeating its header row in every chunk."""
+    if len(table_lines) <= 2:
+        return [
+            {
+                "location": location,
+                "section_title": section_title,
+                "content": "\n".join(table_lines).strip(),
+            }
+        ]
+
+    # Identify header + separator lines
+    if _is_md_table_sep(table_lines[1]):
+        header_block = table_lines[:2]
+        data_lines = table_lines[2:]
+    else:
+        header_block = [table_lines[0]]
+        data_lines = table_lines[1:]
+
+    header_str = "\n".join(header_block)
+    if not data_lines:
+        return [
+            {
+                "location": location,
+                "section_title": section_title,
+                "content": header_str,
+            }
+        ]
+
+    chunks: list[dict[str, str]] = []
+    cur_rows: list[str] = []
+    cur_len = len(header_str)
+    row_start = 1
+
+    for idx, row_line in enumerate(data_lines, start=1):
+        add_len = len(row_line) + 1
+        if cur_rows and cur_len + add_len > chunk_size:
+            row_end = idx - 1
+            loc_suffix = f" (dòng {row_start}-{row_end})" if len(data_lines) > len(cur_rows) else ""
+            chunks.append(
                 {
-                    "location": sec.location,
-                    "section_title": sec.section_title,
-                    "content": text,
+                    "location": f"{location}{loc_suffix}",
+                    "section_title": section_title,
+                    "content": header_str + "\n" + "\n".join(cur_rows),
                 }
             )
-            continue
+            cur_rows = [row_line]
+            cur_len = len(header_str) + add_len
+            row_start = idx
+        else:
+            cur_rows.append(row_line)
+            cur_len += add_len
 
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    if cur_rows:
+        loc_suffix = f" (dòng {row_start}-{len(data_lines)})" if chunks else ""
+        chunks.append(
+            {
+                "location": f"{location}{loc_suffix}",
+                "section_title": section_title,
+                "content": header_str + "\n" + "\n".join(cur_rows),
+            }
+        )
+    return chunks
+
+
+def chunk_markdown(
+    markdown_text: str,
+    *,
+    chunk_size: int = 1100,
+    overlap: int = 180,
+    default_location: str = "Toàn văn",
+) -> list[dict[str, str]]:
+    """
+    Structure-preserving Markdown chunker:
+    - Maintains heading breadcrumb hierarchy (# > ## > ###)
+    - Preserves page/sheet/slide/timestamp locations
+    - Never splits a Markdown table without repeating its header row
+    - Guarantees zero dropped text
+    """
+    text = (markdown_text or "").strip()
+    if not text:
+        return []
+
+    lines = text.splitlines()
+    chunks: list[dict[str, str]] = []
+
+    heading_stack: dict[int, str] = {}
+    current_location = default_location
+    prose_buffer: list[str] = []
+
+    def current_section_title() -> str:
+        if not heading_stack:
+            return "Nội dung chính"
+        ordered = [heading_stack[lvl] for lvl in sorted(heading_stack)]
+        return " > ".join(ordered)[:180]
+
+    def flush_prose() -> None:
+        nonlocal prose_buffer
+        raw = "\n".join(prose_buffer).strip()
+        prose_buffer = []
+        if not raw:
+            return
+
+        sec_title = current_section_title()
+        loc = current_location
+
+        if len(raw) <= chunk_size:
+            chunks.append({"location": loc, "section_title": sec_title, "content": raw})
+            return
+
+        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", raw) if p.strip()]
         current = ""
         for para in paragraphs:
             if len(para) > chunk_size:
-                # Flush current first
                 if current:
-                    result.append(
-                        {
-                            "location": sec.location,
-                            "section_title": sec.section_title,
-                            "content": current.strip(),
-                        }
-                    )
+                    chunks.append({"location": loc, "section_title": sec_title, "content": current.strip()})
                     current = ""
-                # Hard-split very long paragraph on sentence boundaries
-                step = max(200, chunk_size - overlap)
+                step = max(250, chunk_size - overlap)
                 for pos in range(0, len(para), step):
                     piece = para[pos : pos + chunk_size].strip()
                     if piece:
-                        result.append(
-                            {
-                                "location": sec.location,
-                                "section_title": sec.section_title,
-                                "content": piece,
-                            }
-                        )
+                        chunks.append({"location": loc, "section_title": sec_title, "content": piece})
                 continue
 
             candidate = f"{current}\n\n{para}".strip() if current else para
@@ -336,32 +170,91 @@ def chunk_sections(
                 current = candidate
             else:
                 if current:
-                    result.append(
-                        {
-                            "location": sec.location,
-                            "section_title": sec.section_title,
-                            "content": current.strip(),
-                        }
-                    )
+                    chunks.append({"location": loc, "section_title": sec_title, "content": current.strip()})
                 tail = current[-overlap:].strip() if overlap > 0 and current else ""
                 current = f"{tail}\n\n{para}".strip() if tail else para
 
         if current.strip():
-            result.append(
-                {
-                    "location": sec.location,
-                    "section_title": sec.section_title,
-                    "content": current.strip(),
-                }
-            )
-    return result
+            chunks.append({"location": loc, "section_title": sec_title, "content": current.strip()})
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+
+        # Heading boundary
+        h_match = re.match(r"^(#{1,4})\s+(.+)$", stripped)
+        if h_match:
+            flush_prose()
+            level = len(h_match.group(1))
+            title = h_match.group(2).strip()
+            # Clear deeper heading levels
+            for k in list(heading_stack.keys()):
+                if k >= level:
+                    del heading_stack[k]
+            heading_stack[level] = title
+            if _LOCATION_HEADING_RE.match(title):
+                current_location = title
+            prose_buffer.append(stripped)
+            i += 1
+            continue
+
+        # Markdown table block
+        if _is_md_table_line(stripped):
+            # Capture contiguous table lines
+            table_lines: list[str] = []
+            while i < n and _is_md_table_line(lines[i]):
+                table_lines.append(lines[i].strip())
+                i += 1
+
+            sec_title = current_section_title()
+            table_str = "\n".join(table_lines)
+
+            # If small enough to sit cleanly together with preceding short heading/context, merge it
+            prose_str = "\n".join(prose_buffer).strip()
+            if prose_str and len(prose_str) + len(table_str) + 2 <= chunk_size:
+                prose_buffer.append(table_str)
+            else:
+                flush_prose()
+                chunks.extend(
+                    _split_markdown_table(
+                        table_lines,
+                        location=current_location,
+                        section_title=sec_title,
+                        chunk_size=chunk_size,
+                    )
+                )
+            continue
+
+        # Horizontal rule between sheets/sections
+        if stripped == "---":
+            flush_prose()
+            i += 1
+            continue
+
+        prose_buffer.append(line)
+        i += 1
+
+    flush_prose()
+
+    # Safety net: never return empty if input had text
+    if not chunks and text:
+        chunks.append(
+            {
+                "location": default_location,
+                "section_title": "Toàn văn",
+                "content": text,
+            }
+        )
+    return chunks
 
 
 async def _generate_summary_and_topics(
-    filename: str, full_text: str, ai: AIProvider
+    filename: str, markdown_text: str, ai: AIProvider
 ) -> tuple[str, list[str]]:
     """Generate a concise Vietnamese summary & topic tags ONCE during ingestion."""
-    sample = full_text[:5000]
+    sample = markdown_text[:5000]
     if ai.has_api_key:
         try:
             res = await ai.generate_json(
@@ -371,7 +264,7 @@ async def _generate_summary_and_topics(
                     '{"summary": "Tóm tắt súc tích 2-3 câu về nội dung cốt lõi của tài liệu", '
                     '"key_topics": ["Từ khóa 1", "Từ khóa 2", "Từ khóa 3", "Từ khóa 4"]}.'
                 ),
-                user_prompt=f"Tên tệp: {filename}\n\nNội dung trích đoạn:\n{sample}",
+                user_prompt=f"Tên tệp: {filename}\n\nNội dung Markdown trích đoạn:\n{sample}",
                 temperature=0.1,
                 max_tokens=512,
                 task="summary",
@@ -383,12 +276,52 @@ async def _generate_summary_and_topics(
         except Exception:
             pass
 
-    # Deterministic local summary fallback
-    compact = re.sub(r"\s+", " ", full_text).strip()
+    compact = re.sub(r"[#*|`>\-]+", " ", markdown_text)
+    compact = re.sub(r"\s+", " ", compact).strip()
     summary = compact[:240] + ("..." if len(compact) > 240 else "")
     words = re.findall(r"[A-Za-zÀ-ỹĐđ0-9/_-]{4,}", filename.rsplit(".", 1)[0])
     topics = list(dict.fromkeys(words))[:5]
     return summary, topics
+
+
+async def _build_indexed_chunk_records(
+    *,
+    filename: str,
+    markdown_text: str,
+    settings: dict[str, str],
+    ai: AIProvider,
+) -> tuple[list[dict[str, Any]], str]:
+    chunk_size = int(settings.get("chunk_size", "1100") or 1100)
+    chunk_overlap = int(settings.get("chunk_overlap", "180") or 180)
+    raw_chunks = chunk_markdown(
+        markdown_text,
+        chunk_size=chunk_size,
+        overlap=chunk_overlap,
+    )
+    if not raw_chunks:
+        raise ValueError("Không trích xuất được nội dung tri thức nào từ tệp Markdown này.")
+
+    texts_to_embed = [
+        f"{filename} | {c['location']} | {c['section_title']}\n{c['content']}"
+        for c in raw_chunks
+    ]
+    vectors, emb_model = await ai.embed_texts(texts_to_embed)
+
+    chunk_records: list[dict[str, Any]] = []
+    for idx, (chunk, vec) in enumerate(zip(raw_chunks, vectors)):
+        emb_bytes, emb_dim = serialize_embedding(vec)
+        chunk_records.append(
+            {
+                "chunk_index": idx,
+                "location": chunk["location"],
+                "section_title": chunk["section_title"],
+                "content": chunk["content"],
+                "content_folded": strip_vietnamese_accents(chunk["content"]),
+                "embedding_bytes": emb_bytes,
+                "embedding_dim": emb_dim,
+            }
+        )
+    return chunk_records, emb_model
 
 
 async def ingest_uploaded_file(
@@ -399,12 +332,17 @@ async def ingest_uploaded_file(
     category: str = "Tài liệu chung",
     force: bool = False,
 ) -> dict[str, Any]:
-    """Learn a document ONCE: extract -> chunk -> embed -> index into SQLite + FTS5."""
+    """
+    Learn a document ONCE using the Markdown-First pipeline:
+    1. Convert any format -> Canonical Markdown (.md) via datalab-to/marker & lossless parsers
+    2. Save .md persistently to data/markdown/ and SQLite
+    3. Structure-preserving table-safe chunking -> Embed -> Index into SQLite + FTS5
+    """
     file_kind = detect_file_kind(filename)
     if file_kind == "unknown":
         raise ValueError(
             f"Định dạng tệp '{Path(filename).suffix}' chưa được hỗ trợ. "
-            "Hệ thống hỗ trợ: PDF, Word (.docx), Excel (.xlsx/.csv), Văn bản (.txt/.md), Ảnh, Âm thanh và Video."
+            "Hệ thống hỗ trợ: PDF, Word (.docx), Excel (.xlsx/.csv), PowerPoint (.pptx), HTML, Văn bản (.txt/.md), Ảnh, Âm thanh và Video."
         )
 
     content_hash = hashlib.sha256(file_bytes).hexdigest()
@@ -435,85 +373,109 @@ async def ingest_uploaded_file(
     mime_type = MIME_BY_EXT.get(Path(filename).suffix.lower(), "application/octet-stream")
 
     try:
-        if file_kind == "text":
-            sections, method = _extract_text_file(stored_path)
-        elif file_kind == "word":
-            sections, method = _extract_docx_file(stored_path)
-        elif file_kind == "excel":
-            sections, method = _extract_excel_or_csv(stored_path)
-        elif file_kind == "pdf":
-            sections, method = await _extract_pdf_file(stored_path, ai)
-        elif file_kind == "image":
-            extracted_text, method = await ai.extract_from_media(
-                file_path=stored_path,
-                mime_type=mime_type,
-                file_kind="image",
-                prompt=IMAGE_OCR_PROMPT,
-            )
-            sections = _parse_markdown_sections(extracted_text, "Nội dung ảnh (OCR)")
-        elif file_kind in ("audio", "video"):
-            extracted_text, method = await ai.extract_from_media(
-                file_path=stored_path,
-                mime_type=mime_type,
-                file_kind=file_kind,
-                prompt=AUDIO_VIDEO_PROMPT,
-            )
-            sections = _parse_markdown_sections(
-                extracted_text, "Bản ghi Video/Audio"
-            )
-        else:
-            raise ValueError(f"Không hỗ trợ loại tệp: {file_kind}")
+        # Stage 1: Convert source file to canonical Markdown (.md)
+        markdown_text, method = await convert_file_to_markdown(
+            file_path=stored_path,
+            file_kind=file_kind,
+            mime_type=mime_type,
+            settings=settings,
+            ai=ai,
+        )
+        if not markdown_text or not markdown_text.strip():
+            raise ValueError("Chuyển đổi sang Markdown không thu được nội dung nào.")
 
-        chunk_size = int(settings.get("chunk_size", "900") or 900)
-        chunk_overlap = int(settings.get("chunk_overlap", "150") or 150)
-        raw_chunks = chunk_sections(sections, chunk_size=chunk_size, overlap=chunk_overlap)
-        if not raw_chunks:
-            raise ValueError("Không trích xuất được nội dung tri thức nào từ tệp này.")
+        # Save persistent .md file on disk
+        safe_stem = Path(safe_name).stem or "document"
+        md_file_path = MARKDOWN_DIR / f"{content_hash[:12]}_{safe_stem}.md"
+        md_file_path.write_text(markdown_text, encoding="utf-8")
 
-        # Embed all chunks ONCE
-        texts_to_embed = [
-            f"{filename} | {c['location']} | {c['section_title']}\n{c['content']}"
-            for c in raw_chunks
-        ]
-        vectors, emb_model = await ai.embed_texts(texts_to_embed)
-
-        chunk_records: list[dict[str, Any]] = []
-        for idx, (chunk, vec) in enumerate(zip(raw_chunks, vectors)):
-            emb_bytes, emb_dim = serialize_embedding(vec)
-            chunk_records.append(
-                {
-                    "chunk_index": idx,
-                    "location": chunk["location"],
-                    "section_title": chunk["section_title"],
-                    "content": chunk["content"],
-                    "content_folded": strip_vietnamese_accents(chunk["content"]),
-                    "embedding_bytes": emb_bytes,
-                    "embedding_dim": emb_dim,
-                }
-            )
+        # Stage 2: Markdown-aware table-safe chunking + embedding + FTS5 indexing
+        chunk_records, emb_model = await _build_indexed_chunk_records(
+            filename=filename,
+            markdown_text=markdown_text,
+            settings=settings,
+            ai=ai,
+        )
 
         db.insert_chunks(doc_id, filename, chunk_records)
 
-        full_text = "\n\n".join(c["content"] for c in raw_chunks)
-        summary, key_topics = await _generate_summary_and_topics(filename, full_text, ai)
+        summary, key_topics = await _generate_summary_and_topics(filename, markdown_text, ai)
 
         db.complete_document(
             doc_id,
             summary=summary,
             key_topics=key_topics,
             chunk_count=len(chunk_records),
-            total_chars=len(full_text),
-            estimated_tokens=estimate_tokens(full_text),
+            total_chars=len(markdown_text),
+            estimated_tokens=estimate_tokens(markdown_text),
             extraction_method=method,
             embedding_model=emb_model,
+            markdown_path=str(md_file_path),
+            markdown_content=markdown_text,
         )
 
         doc = db.get_document(doc_id)
         return {
             "duplicate": False,
             "document": doc,
-            "message": f"Đã học xong '{filename}' ({len(chunk_records)} đoạn tri thức). Từ nay hệ thống sẽ tra cứu trực tiếp mà không cần đọc lại tệp gốc.",
+            "message": (
+                f"Đã chuyển '{filename}' sang chuẩn Markdown (.md) và học xong {len(chunk_records)} đoạn tri thức "
+                f"({method})."
+            ),
         }
     except Exception as exc:
         db.fail_document(doc_id, str(exc))
         raise
+
+
+async def update_document_markdown_and_reindex(
+    *,
+    db: Database,
+    doc_id: int,
+    new_markdown: str,
+) -> dict[str, Any]:
+    """Save user-edited Markdown (.md) for a document and atomically re-index chunks + embeddings."""
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise ValueError("Không tìm thấy tài liệu.")
+
+    cleaned_md = new_markdown.strip()
+    if not cleaned_md:
+        raise ValueError("Nội dung Markdown không được để trống.")
+
+    settings = db.get_settings()
+    ai = AIProvider(settings, db=db)
+
+    md_path = Path(doc["markdown_path"]) if doc.get("markdown_path") else (
+        MARKDOWN_DIR / f"{doc['content_hash'][:12]}_{Path(doc['filename']).stem}.md"
+    )
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+    md_path.write_text(cleaned_md, encoding="utf-8")
+
+    chunk_records, emb_model = await _build_indexed_chunk_records(
+        filename=doc["filename"],
+        markdown_text=cleaned_md,
+        settings=settings,
+        ai=ai,
+    )
+    summary, key_topics = await _generate_summary_and_topics(doc["filename"], cleaned_md, ai)
+
+    db.replace_document_chunks_and_markdown(
+        doc_id=doc_id,
+        document_name=doc["filename"],
+        markdown_content=cleaned_md,
+        markdown_path=str(md_path),
+        chunks=chunk_records,
+        summary=summary,
+        key_topics=key_topics,
+        total_chars=len(cleaned_md),
+        estimated_tokens=estimate_tokens(cleaned_md),
+        embedding_model=emb_model,
+    )
+
+    updated_doc = db.get_document(doc_id)
+    return {
+        "document": updated_doc,
+        "markdown": cleaned_md,
+        "message": f"Đã lưu bản Markdown (.md) và học lại {len(chunk_records)} đoạn tri thức!",
+    }

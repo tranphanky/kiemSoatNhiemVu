@@ -80,6 +80,8 @@ class Database:
                     estimated_tokens INTEGER NOT NULL DEFAULT 0,
                     extraction_method TEXT NOT NULL DEFAULT '',
                     embedding_model TEXT NOT NULL DEFAULT '',
+                    markdown_path TEXT NOT NULL DEFAULT '',
+                    markdown_content TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'processing',
                     error_message TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
@@ -173,6 +175,16 @@ class Database:
                 );
                 """
             )
+
+            # Safe automatic migration for existing local databases
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+            }
+            if "markdown_path" not in existing_cols:
+                conn.execute("ALTER TABLE documents ADD COLUMN markdown_path TEXT NOT NULL DEFAULT ''")
+            if "markdown_content" not in existing_cols:
+                conn.execute("ALTER TABLE documents ADD COLUMN markdown_content TEXT NOT NULL DEFAULT ''")
 
             for key, default_val in DEFAULT_SETTINGS.items():
                 conn.execute(
@@ -277,6 +289,8 @@ class Database:
         estimated_tokens: int,
         extraction_method: str,
         embedding_model: str,
+        markdown_path: str = "",
+        markdown_content: str = "",
     ) -> None:
         with self.connect() as conn:
             conn.execute(
@@ -284,6 +298,7 @@ class Database:
                 UPDATE documents
                 SET summary = ?, key_topics = ?, chunk_count = ?, total_chars = ?,
                     estimated_tokens = ?, extraction_method = ?, embedding_model = ?,
+                    markdown_path = ?, markdown_content = ?,
                     status = 'ready', error_message = ''
                 WHERE id = ?
                 """,
@@ -295,6 +310,8 @@ class Database:
                     estimated_tokens,
                     extraction_method,
                     embedding_model,
+                    markdown_path,
+                    markdown_content,
                     doc_id,
                 ),
             )
@@ -350,6 +367,90 @@ class Database:
                     ),
                 )
 
+    def replace_document_chunks_and_markdown(
+        self,
+        *,
+        doc_id: int,
+        document_name: str,
+        markdown_content: str,
+        markdown_path: str,
+        chunks: list[dict[str, Any]],
+        summary: str,
+        key_topics: list[str],
+        total_chars: int,
+        estimated_tokens: int,
+        embedding_model: str,
+    ) -> None:
+        """Atomically replace a document's canonical Markdown and re-index all chunks + FTS5."""
+        with self.connect() as conn:
+            old_ids = [
+                r["id"]
+                for r in conn.execute(
+                    "SELECT id FROM chunks WHERE document_id = ?", (doc_id,)
+                ).fetchall()
+            ]
+            for cid in old_ids:
+                conn.execute("DELETE FROM chunks_fts WHERE rowid = ?", (cid,))
+            conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
+
+            for item in chunks:
+                cur = conn.execute(
+                    """
+                    INSERT INTO chunks (
+                        document_id, chunk_index, location, section_title,
+                        content, content_folded, char_count, embedding, embedding_dim
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        doc_id,
+                        item["chunk_index"],
+                        item["location"],
+                        item["section_title"],
+                        item["content"],
+                        item["content_folded"],
+                        len(item["content"]),
+                        item["embedding_bytes"],
+                        item["embedding_dim"],
+                    ),
+                )
+                chunk_id = int(cur.lastrowid)
+                conn.execute(
+                    """
+                    INSERT INTO chunks_fts (
+                        rowid, content, content_folded, section_title, location, document_name
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        chunk_id,
+                        item["content"],
+                        item["content_folded"],
+                        item["section_title"],
+                        item["location"],
+                        document_name,
+                    ),
+                )
+
+            conn.execute(
+                """
+                UPDATE documents
+                SET markdown_content = ?, markdown_path = ?, summary = ?, key_topics = ?,
+                    chunk_count = ?, total_chars = ?, estimated_tokens = ?, embedding_model = ?,
+                    status = 'ready', error_message = ''
+                WHERE id = ?
+                """,
+                (
+                    markdown_content,
+                    markdown_path,
+                    summary,
+                    json.dumps(key_topics, ensure_ascii=False),
+                    len(chunks),
+                    total_chars,
+                    estimated_tokens,
+                    embedding_model,
+                    doc_id,
+                ),
+            )
+
     def list_documents(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -363,6 +464,34 @@ class Database:
                 "SELECT * FROM documents WHERE id = ?", (doc_id,)
             ).fetchone()
             return self._row_to_doc(row) if row else None
+
+    def get_document_markdown(self, doc_id: int) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM documents WHERE id = ?", (doc_id,)
+            ).fetchone()
+            if not row:
+                return None
+            doc = self._row_to_doc(row)
+            md_text = row["markdown_content"] or ""
+            if not md_text and row["markdown_path"]:
+                p = Path(row["markdown_path"])
+                if p.exists():
+                    md_text = p.read_text(encoding="utf-8", errors="replace")
+            if not md_text:
+                # Backwards compatibility for pre-migration docs: reconstruct from chunks
+                chunk_rows = conn.execute(
+                    "SELECT location, section_title, content FROM chunks WHERE document_id = ? ORDER BY chunk_index ASC",
+                    (doc_id,),
+                ).fetchall()
+                md_text = "\n\n".join(
+                    f"## {cr['location']} — {cr['section_title']}\n\n{cr['content']}"
+                    for cr in chunk_rows
+                )
+            return {
+                "document": doc,
+                "markdown": md_text,
+            }
 
     def get_document_chunks(self, doc_id: int) -> list[dict[str, Any]]:
         with self.connect() as conn:
@@ -820,6 +949,9 @@ class Database:
 
     @staticmethod
     def _row_to_doc(row: sqlite3.Row) -> dict[str, Any]:
+        keys = row.keys()
+        md_path = row["markdown_path"] if "markdown_path" in keys else ""
+        md_content = row["markdown_content"] if "markdown_content" in keys else ""
         return {
             "id": row["id"],
             "filename": row["filename"],
@@ -835,6 +967,8 @@ class Database:
             "estimated_tokens": row["estimated_tokens"],
             "extraction_method": row["extraction_method"],
             "embedding_model": row["embedding_model"],
+            "markdown_path": md_path,
+            "has_markdown": bool(md_content or md_path),
             "status": row["status"],
             "error_message": row["error_message"],
             "created_at": row["created_at"],
