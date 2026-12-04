@@ -170,7 +170,7 @@ async def generate_official_document(
     meta = DOCUMENT_TYPES[doc_type]
     profile = db.get_station_profile()
     settings = db.get_settings()
-    ai = AIProvider(settings)
+    ai = AIProvider(settings, db=db)
 
     # Retrieve relevant facts/regulations/numbers from KB without re-reading all files
     search_query = f"{meta['label']} {prompt} {extra_notes}".strip()
@@ -224,11 +224,13 @@ async def generate_official_document(
                 user_prompt=user_prompt,
                 temperature=0.25,
                 max_tokens=4096,
+                task="draft",
             )
             # Enforce yellow if there are placeholders [...] or no KB chunks
             body_text = str(structured.get("body_markdown") or "")
             if "[...]" in body_text or not chunks:
                 structured["verification"] = "yellow"
+            retrieval["stats"]["model_used"] = ai.last_used_model or ai.active_model_label
         except Exception as exc:
             structured = _build_template_fallback(
                 doc_type=doc_type,

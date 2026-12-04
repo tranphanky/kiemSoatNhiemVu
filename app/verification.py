@@ -248,11 +248,31 @@ async def answer_question(
 
     settings = db.get_settings()
     profile = db.get_station_profile()
-    ai = AIProvider(settings)
+    ai = AIProvider(settings, db=db)
+
+    # Check KB-versioned Q&A cache for repeated standalone questions (0ms, 0 API calls!)
+    import hashlib
+    from app.config import strip_vietnamese_accents
+
+    cache_enabled = str(settings.get("enable_qa_cache", "true")).lower() == "true"
+    cat_key = category_filter or "all"
+    norm_q = strip_vietnamese_accents(question)
+    cache_key = hashlib.sha256(f"{cat_key}|{ai.provider}|{ai.has_api_key}|{norm_q}".encode("utf-8")).hexdigest()
+    kb_signature = db.get_kb_signature()
+
+    cached_verified = None
+    if cache_enabled and not history:
+        cached_verified = db.get_cached_qa(cache_key, kb_signature)
 
     # Step 2: Generate verified answer
-    if not ai.has_api_key:
+    if cached_verified is not None:
+        verified = cached_verified
+        stats["cache_hit"] = True
+        stats["model_used"] = "Bộ nhớ đệm (0 lượt API)"
+    elif not ai.has_api_key:
         verified = _offline_local_answer(question, chunks, stats)
+        stats["cache_hit"] = False
+        stats["model_used"] = "Tra cứu cục bộ"
     else:
         if chunks:
             context_blocks = []
@@ -280,16 +300,31 @@ async def answer_question(
                 history=history,
                 temperature=0.05,
                 max_tokens=3072,
+                task="qa",
             )
             strict_threshold = float(settings.get("strict_green_threshold", "0.95") or 0.95)
             verified = enforce_verification_guardrails(
                 raw_ai, chunks, stats["top_score"], strict_threshold=strict_threshold
             )
+            stats["cache_hit"] = False
+            stats["model_used"] = ai.last_used_model or ai.active_model_label
+            if ai.last_fallback_events:
+                stats["fallback_events"] = ai.last_fallback_events
+            if cache_enabled and not history:
+                db.set_cached_qa(
+                    cache_key=cache_key,
+                    question=question,
+                    category_filter=cat_key,
+                    kb_signature=kb_signature,
+                    response=verified,
+                )
         except Exception as exc:
             # Graceful fallback to local excerpts if remote API fails transiently
             verified = _offline_local_answer(question, chunks, stats)
             verified["verification"] = "yellow"
             verified["verification_reason"] = f"Không gọi được API AI ({exc}). Đang hiển thị kết quả tra cứu trực tiếp từ Kho Kiến thức cục bộ."
+            stats["cache_hit"] = False
+            stats["model_used"] = "Tra cứu cục bộ (dự phòng)"
 
     assistant_msg = db.add_message(
         conversation_id=conversation_id,

@@ -262,3 +262,113 @@ def test_fastapi_end_to_end_api(tmp_path: Path, monkeypatch):
     assert export_res.status_code == 200
     assert "wordprocessingml.document" in export_res.headers["content-type"]
     assert len(export_res.content) > 5000
+
+    # 5. Daily usage & cache clear endpoints
+    usage_res = client.get("/api/usage/daily")
+    assert usage_res.status_code == 200
+    assert "daily_usage" in usage_res.json()
+    clear_res = client.post("/api/cache/clear")
+    assert clear_res.status_code == 200
+
+
+def test_gemini_smart_routing_and_auto_fallback(temp_db: Database, monkeypatch):
+    from app.ai_provider import AIProvider, _FallbackableModelError
+
+    temp_db.update_settings(
+        {
+            "provider": "gemini",
+            "gemini_api_key": "AIza-test-dummy-key",
+            "gemini_auto_route": "true",
+            "gemini_qa_chain": "gemini-3.5-flash-lite, gemma-4-31b-it",
+        }
+    )
+    ai = AIProvider(temp_db.get_settings(), db=temp_db)
+
+    attempted: list[str] = []
+
+    async def fake_single(self, *, model, **kwargs):
+        attempted.append(model)
+        if model == "gemini-3.5-flash-lite":
+            raise _FallbackableModelError(model, 429, "Quota exceeded")
+        return '{"answer": "OK từ Gemma 4", "verification": "green"}'
+
+    monkeypatch.setattr(AIProvider, "_gemini_chat_single", fake_single)
+
+    result = asyncio.run(
+        ai.generate_json(
+            system_prompt="sys",
+            user_prompt="user",
+            task="qa",
+        )
+    )
+    assert result["answer"] == "OK từ Gemma 4"
+    assert attempted == ["gemini-3.5-flash-lite", "gemma-4-31b-it"]
+    assert ai.last_used_model == "gemma-4-31b-it"
+    assert len(ai.last_fallback_events) == 1
+
+    usage = temp_db.get_daily_usage()
+    assert usage["total_calls"] == 1
+    assert usage["models"][0]["model"] == "gemma-4-31b-it"
+    assert usage["models"][0]["rpd_limit"] == 14400
+
+
+def test_recommended_chains_from_discovered_models():
+    from app.ai_provider import build_recommended_chains_from_discovered
+
+    gen_models = [
+        "models/gemini-4-hydrogen",
+        "models/gemini-3.8-flash",
+        "models/gemini-3.5-flash-lite",
+        "models/gemini-3.1-flash-lite",
+        "models/gemma-4-31b-it",
+        "models/gemma-4-26b-it",
+        "models/gemini-3.8-flash-tts",
+        "models/gemini-3-flash-live",
+    ]
+    embed_models = ["models/gemini-embedding-001", "models/gemini-embedding-2"]
+
+    rec = build_recommended_chains_from_discovered(gen_models, embed_models)
+    assert rec["gemini_qa_chain"].startswith("gemini-3.5-flash-lite, gemini-3.1-flash-lite")
+    assert "gemma-4-31b-it" in rec["gemini_qa_chain"]
+    assert rec["gemini_draft_chain"].startswith("gemini-4-hydrogen, gemini-3.8-flash")
+    assert "gemma-4-31b-it" not in rec["gemini_media_chain"]
+    assert "tts" not in rec["gemini_qa_chain"]
+    assert rec["gemini_summary_chain"].startswith("gemma-4-31b-it")
+    assert rec["gemini_embedding_model"] == "gemini-embedding-2"
+
+
+def test_qa_cache_hit_and_auto_invalidation(temp_db: Database):
+    sig1 = temp_db.get_kb_signature()
+    sample_resp = {
+        "answer": "Lịch tiêm ngày 25 và 26 hàng tháng.",
+        "verification": "green",
+        "confidence_percent": 100,
+        "verification_reason": "Khớp tài liệu.",
+        "missing_info": "",
+        "citations": [],
+    }
+    temp_db.set_cached_qa(
+        cache_key="k1",
+        question="Lịch tiêm?",
+        category_filter="all",
+        kb_signature=sig1,
+        response=sample_resp,
+    )
+
+    hit = temp_db.get_cached_qa("k1", sig1)
+    assert hit is not None
+    assert hit["answer"] == sample_resp["answer"]
+    assert temp_db.get_cache_stats()["hits"] == 1
+
+    # Adding a new document changes KB signature -> old cache entry automatically invalidated!
+    asyncio.run(
+        ingest_uploaded_file(
+            db=temp_db,
+            filename="New_doc.txt",
+            file_bytes="Quy định mới bổ sung lịch tiêm sáng 07h30.".encode("utf-8"),
+        )
+    )
+    sig2 = temp_db.get_kb_signature()
+    assert sig2 != sig1
+    assert temp_db.get_cached_qa("k1", sig2) is None
+

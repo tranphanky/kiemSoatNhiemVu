@@ -17,6 +17,8 @@
     messages: [],
     drafts: [],
     activeDraft: null,
+    dailyUsage: { date: "", total_calls: 0, models: [] },
+    cacheStats: { entries: 0, hits: 0 },
     isSendingChat: false,
     isUploading: false,
     isGeneratingDraft: false,
@@ -411,9 +413,18 @@
 
     const stats = msg.retrieval_stats || {};
     let tokenBadge = "";
+    const pillParts = [];
+    if (stats.model_used) {
+      pillParts.push(escapeHtml(stats.model_used));
+    }
     if (stats.total_chunks > 0) {
+      pillParts.push(`Tra cứu ${stats.elapsed_ms || 0}ms`);
+      pillParts.push(`Lọc ${stats.retrieved_chunks || 0}/${stats.total_chunks} đoạn`);
+      pillParts.push(`Tiết kiệm ${stats.token_saved_percent ?? 0}% token`);
+    }
+    if (pillParts.length) {
       tokenBadge = `<span class="token-pill" title="Hệ thống chỉ lọc đúng các đoạn tri thức liên quan, không đọc lại toàn bộ tệp gốc">
-        Tra cứu ${stats.elapsed_ms || 0}ms • Lọc ${stats.retrieved_chunks || 0}/${stats.total_chunks} đoạn • Tiết kiệm ${stats.token_saved_percent ?? 0}% token
+        ${pillParts.join(" • ")}
       </span>`;
     }
 
@@ -511,12 +522,15 @@
       state.activeConversationId = data.conversation_id;
       state.conversations = data.conversations || state.conversations;
       state.stats = data.stats || state.stats;
+      if (data.daily_usage) state.dailyUsage = data.daily_usage;
+      if (data.cache_stats) state.cacheStats = data.cache_stats;
 
       // Replace optimistic turn with persisted verified messages
       state.messages.pop();
       state.messages.push(data.user_message, data.assistant_message);
       renderConversations();
       renderGlobalStatus();
+      renderDailyUsage();
       renderChatStream();
     } catch (err) {
       loadingEl.remove();
@@ -978,8 +992,14 @@
   function fillSettingsForm() {
     const s = state.settings || {};
     $("set-provider").value = s.provider || "gemini";
-    $("set-gemini-model").value = s.gemini_model || "gemini-2.5-flash";
+    $("set-gemini-model").value = s.gemini_model || "gemini-3.5-flash-lite";
     $("set-gemini-embed").value = s.gemini_embedding_model || "gemini-embedding-001";
+    $("set-gemini-auto-route").checked = String(s.gemini_auto_route ?? "true").toLowerCase() === "true";
+    $("set-chain-qa").value = s.gemini_qa_chain || "";
+    $("set-chain-draft").value = s.gemini_draft_chain || "";
+    $("set-chain-media").value = s.gemini_media_chain || "";
+    $("set-chain-summary").value = s.gemini_summary_chain || "";
+    $("set-enable-cache").checked = String(s.enable_qa_cache ?? "true").toLowerCase() === "true";
     $("set-openai-base").value = s.openai_base_url || "https://api.openai.com/v1";
     $("set-openai-model").value = s.openai_model || "gpt-4o-mini";
     $("set-openai-embed").value = s.openai_embedding_model || "text-embedding-3-small";
@@ -1000,6 +1020,69 @@
     const prov = $("set-provider").value;
     $("provider-gemini-box").classList.toggle("hidden", prov !== "gemini");
     $("provider-openai-box").classList.toggle("hidden", prov !== "openai");
+    $("btn-discover-models").classList.toggle("hidden", prov !== "gemini");
+  }
+
+  function renderDailyUsage() {
+    const usage = state.dailyUsage || { date: "", total_calls: 0, models: [] };
+    const cache = state.cacheStats || { entries: 0, hits: 0 };
+    const sub = $("usage-summary-subtitle");
+    if (sub) {
+      sub.textContent =
+        `Ngày ${usage.date || "hôm nay"}: Tổng ${formatNumber(usage.total_calls)} lượt gọi API • ` +
+        `Bộ nhớ đệm đã lưu ${formatNumber(cache.entries)} câu, tiết kiệm ${formatNumber(cache.hits)} lượt gọi miễn phí.`;
+    }
+
+    const wrap = $("daily-usage-table-wrap");
+    if (!wrap) return;
+    const models = usage.models || [];
+    if (!models.length) {
+      wrap.innerHTML = `<div class="empty-state" style="padding: 18px 8px;">Chưa phát sinh lượt gọi API nào trong ngày hôm nay.</div>`;
+      return;
+    }
+
+    wrap.innerHTML = `
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Model</th>
+            <th>Nhà cung cấp</th>
+            <th>Đã dùng hôm nay</th>
+            <th>Hạn mức ngày (tham chiếu)</th>
+            <th>Phân bổ tác vụ</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${models
+            .map((m) => {
+              const limitText = m.rpd_limit ? `${formatNumber(m.rpd_limit)} lượt/ngày` : "Tùy gói";
+              const pct = m.rpd_limit ? Math.min(100, Math.round((m.calls / m.rpd_limit) * 100)) : 0;
+              const taskSummary = Object.entries(m.tasks || {})
+                .map(([t, c]) => `${t}: ${c}`)
+                .join(", ");
+              return `
+                <tr>
+                  <td><strong>${escapeHtml(m.model)}</strong></td>
+                  <td><span class="kind-pill">${escapeHtml(m.provider)}</span></td>
+                  <td><strong>${formatNumber(m.calls)}</strong>${m.rpd_limit ? ` <span style="font-size:12px;color:var(--text-muted);">(${pct}%)</span>` : ""}</td>
+                  <td>${limitText}</td>
+                  <td style="font-size: 12.5px; color: var(--text-muted);">${escapeHtml(taskSummary || "—")}</td>
+                </tr>`;
+            })
+            .join("")}
+        </tbody>
+      </table>`;
+  }
+
+  async function refreshDailyUsage() {
+    try {
+      const data = await api("/api/usage/daily");
+      state.dailyUsage = data.daily_usage || state.dailyUsage;
+      state.cacheStats = data.cache_stats || state.cacheStats;
+      renderDailyUsage();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   }
 
   async function handleSaveStationProfile(e) {
@@ -1036,8 +1119,14 @@
       const payload = {
         provider: $("set-provider").value,
         gemini_api_key: $("set-gemini-key").value.trim(),
-        gemini_model: $("set-gemini-model").value,
+        gemini_model: $("set-gemini-model").value.trim(),
         gemini_embedding_model: $("set-gemini-embed").value.trim(),
+        gemini_auto_route: $("set-gemini-auto-route").checked ? "true" : "false",
+        gemini_qa_chain: $("set-chain-qa").value.trim(),
+        gemini_draft_chain: $("set-chain-draft").value.trim(),
+        gemini_media_chain: $("set-chain-media").value.trim(),
+        gemini_summary_chain: $("set-chain-summary").value.trim(),
+        enable_qa_cache: $("set-enable-cache").checked ? "true" : "false",
         openai_api_key: $("set-openai-key").value.trim(),
         openai_base_url: $("set-openai-base").value.trim(),
         openai_model: $("set-openai-model").value.trim(),
@@ -1051,11 +1140,75 @@
         body: JSON.stringify(payload),
       });
       state.settings = data.settings;
+      if (data.daily_usage) state.dailyUsage = data.daily_usage;
+      if (data.cache_stats) state.cacheStats = data.cache_stats;
       $("set-gemini-key").value = "";
       $("set-openai-key").value = "";
       fillSettingsForm();
       renderGlobalStatus();
+      renderDailyUsage();
       showToast("Đã lưu cấu hình AI thành công!", "success");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+
+  async function handleDiscoverModels() {
+    const box = $("discovered-models-box");
+    const btn = $("btn-discover-models");
+    btn.disabled = true;
+    btn.textContent = "Đang quét model...";
+    try {
+      // Save key first if user just pasted it into the input box
+      const freshKey = $("set-gemini-key").value.trim();
+      if (freshKey) {
+        await api("/api/settings", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: "gemini", gemini_api_key: freshKey }),
+        });
+        $("set-gemini-key").value = "";
+      }
+
+      const data = await api("/api/settings/discover-models?apply_recommended=true", { method: "POST" });
+      if (data.settings) {
+        state.settings = data.settings;
+        fillSettingsForm();
+        renderGlobalStatus();
+      }
+      const genModels = data.generate_models || [];
+      const embModels = data.embed_models || [];
+      box.classList.remove("hidden");
+      box.innerHTML = `
+        <div style="font-weight: 600; color: var(--green-text); margin-bottom: 6px;">
+          Đã quét thấy ${genModels.length} model tạo nội dung &amp; ${embModels.length} model vector từ tài khoản của bạn và tự động tối ưu chuỗi xoay vòng!
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 5px;">
+          ${genModels
+            .slice(0, 20)
+            .map(
+              (m) =>
+                `<span style="background: var(--bg-surface); border: 1px solid var(--border-subtle); padding: 2px 7px; border-radius: 5px; font-size: 11.5px;">${escapeHtml(m.id)}${m.rpd_limit ? ` (${formatNumber(m.rpd_limit)}/ngày)` : ""}</span>`
+            )
+            .join("")}
+        </div>`;
+      showToast(`Đã quét & tự động cấu hình ${data.count} model khả dụng!`, "success");
+    } catch (err) {
+      box.classList.remove("hidden");
+      box.innerHTML = `<span style="color: var(--danger-text);">${escapeHtml(err.message)}</span>`;
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Quét Model từ API Key";
+    }
+  }
+
+  async function handleClearCache() {
+    try {
+      const res = await api("/api/cache/clear", { method: "POST" });
+      state.cacheStats = res.cache_stats || { entries: 0, hits: 0 };
+      renderDailyUsage();
+      showToast(res.message || "Đã xóa bộ nhớ đệm.", "success");
     } catch (err) {
       showToast(err.message, "error");
     }
@@ -1067,6 +1220,10 @@
     out.style.color = "var(--text-muted)";
     try {
       const res = await api("/api/settings/test", { method: "POST" });
+      if (res.daily_usage) {
+        state.dailyUsage = res.daily_usage;
+        renderDailyUsage();
+      }
       out.textContent = res.message;
       out.style.color = res.ok ? "var(--green-text)" : "var(--danger-text)";
       showToast(res.ok ? "Kết nối AI thành công!" : "Chưa kết nối được AI.", res.ok ? "success" : "error");
@@ -1167,7 +1324,10 @@
     $("set-provider").addEventListener("change", toggleProviderBoxes);
     $("station-form").addEventListener("submit", handleSaveStationProfile);
     $("settings-form").addEventListener("submit", handleSaveSettings);
+    $("btn-discover-models").addEventListener("click", handleDiscoverModels);
     $("btn-test-ai").addEventListener("click", handleTestAiConnection);
+    $("btn-clear-cache").addEventListener("click", handleClearCache);
+    $("btn-refresh-usage").addEventListener("click", refreshDailyUsage);
   }
 
   async function bootstrap() {
@@ -1182,11 +1342,14 @@
       state.conversations = data.conversations || [];
       state.drafts = data.drafts || [];
       state.activeDraft = state.drafts[0] || null;
+      state.dailyUsage = data.daily_usage || state.dailyUsage;
+      state.cacheStats = data.cache_stats || state.cacheStats;
 
       initDocumentTypeSelect();
       fillStationProfileForm();
       fillSettingsForm();
       renderGlobalStatus();
+      renderDailyUsage();
       renderConversations();
       renderDocumentsTable();
       renderDraftList();

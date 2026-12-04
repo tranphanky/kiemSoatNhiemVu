@@ -108,7 +108,7 @@ async def hybrid_search(
             break
 
     # 2. Vector similarity (dense AI embeddings if matching model + local hash similarity)
-    ai = AIProvider(settings)
+    ai = AIProvider(settings, db=db)
     query_vec: np.ndarray | None = None
     query_emb_model = "local-hash-384"
 

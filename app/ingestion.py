@@ -374,6 +374,7 @@ async def _generate_summary_and_topics(
                 user_prompt=f"Tên tệp: {filename}\n\nNội dung trích đoạn:\n{sample}",
                 temperature=0.1,
                 max_tokens=512,
+                task="summary",
             )
             summary = str(res.get("summary") or "").strip()
             topics = [str(t).strip() for t in (res.get("key_topics") or []) if str(t).strip()][:6]
@@ -430,7 +431,7 @@ async def ingest_uploaded_file(
     )
 
     settings = db.get_settings()
-    ai = AIProvider(settings)
+    ai = AIProvider(settings, db=db)
     mime_type = MIME_BY_EXT.get(Path(filename).suffix.lower(), "application/octet-stream")
 
     try:

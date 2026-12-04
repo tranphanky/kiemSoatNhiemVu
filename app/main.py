@@ -70,6 +70,11 @@ class SettingsUpdateRequest(BaseModel):
     gemini_api_key: str | None = None
     gemini_model: str | None = None
     gemini_embedding_model: str | None = None
+    gemini_auto_route: str | None = None
+    gemini_qa_chain: str | None = None
+    gemini_draft_chain: str | None = None
+    gemini_media_chain: str | None = None
+    gemini_summary_chain: str | None = None
     openai_api_key: str | None = None
     openai_base_url: str | None = None
     openai_model: str | None = None
@@ -78,6 +83,7 @@ class SettingsUpdateRequest(BaseModel):
     chunk_size: str | None = None
     chunk_overlap: str | None = None
     strict_green_threshold: str | None = None
+    enable_qa_cache: str | None = None
 
 
 class StationProfileUpdateRequest(BaseModel):
@@ -150,6 +156,8 @@ async def bootstrap():
         "documents": db.list_documents(),
         "conversations": db.list_conversations(),
         "drafts": db.list_drafts(),
+        "daily_usage": db.get_daily_usage(),
+        "cache_stats": db.get_cache_stats(),
     }
 
 
@@ -269,6 +277,8 @@ async def chat(req: ChatRequest):
         **result,
         "conversations": db.list_conversations(),
         "stats": db.get_kb_stats(),
+        "daily_usage": db.get_daily_usage(),
+        "cache_stats": db.get_cache_stats(),
     }
 
 
@@ -290,7 +300,12 @@ async def generate_draft(req: DraftGenerateRequest):
         doc_number=req.doc_number.strip(),
         extra_notes=req.extra_notes.strip(),
     )
-    return {"draft": draft, "drafts": db.list_drafts(), "stats": db.get_kb_stats()}
+    return {
+        "draft": draft,
+        "drafts": db.list_drafts(),
+        "stats": db.get_kb_stats(),
+        "daily_usage": db.get_daily_usage(),
+    }
 
 
 @app.put("/api/drafts/{draft_id}")
@@ -333,12 +348,16 @@ async def export_draft_docx(draft_id: int):
     )
 
 
-# ---------- Settings & Station Profile ----------
+# ---------- Settings, Model Discovery, Quota Usage & Station Profile ----------
 
 
 @app.get("/api/settings")
 async def get_settings():
-    return {"settings": _public_settings(db.get_settings())}
+    return {
+        "settings": _public_settings(db.get_settings()),
+        "daily_usage": db.get_daily_usage(),
+        "cache_stats": db.get_cache_stats(),
+    }
 
 
 @app.put("/api/settings")
@@ -349,13 +368,50 @@ async def update_settings(req: SettingsUpdateRequest):
         if secret_key in updates and updates[secret_key] == "":
             updates.pop(secret_key)
     updated = db.update_settings(updates)
-    return {"settings": _public_settings(updated)}
+    return {
+        "settings": _public_settings(updated),
+        "daily_usage": db.get_daily_usage(),
+        "cache_stats": db.get_cache_stats(),
+    }
 
 
 @app.post("/api/settings/test")
 async def test_settings():
-    ai = AIProvider(db.get_settings())
-    return await ai.test_connection()
+    ai = AIProvider(db.get_settings(), db=db)
+    res = await ai.test_connection()
+    res["daily_usage"] = db.get_daily_usage()
+    return res
+
+
+@app.post("/api/settings/discover-models")
+async def discover_models(apply_recommended: bool = True):
+    ai = AIProvider(db.get_settings(), db=db)
+    try:
+        discovered = await ai.discover_gemini_models(apply_recommended=apply_recommended)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        **discovered,
+        "settings": _public_settings(db.get_settings()),
+    }
+
+
+@app.get("/api/usage/daily")
+async def get_daily_usage():
+    return {
+        "daily_usage": db.get_daily_usage(),
+        "cache_stats": db.get_cache_stats(),
+    }
+
+
+@app.post("/api/cache/clear")
+async def clear_cache():
+    removed = db.clear_qa_cache()
+    return {
+        "cleared": removed,
+        "cache_stats": db.get_cache_stats(),
+        "message": f"Đã xóa {removed} câu trả lời trong bộ nhớ đệm.",
+    }
 
 
 @app.get("/api/station-profile")

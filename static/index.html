@@ -460,20 +460,65 @@
                     <input class="input" id="set-gemini-key" type="password" autocomplete="off" placeholder="Dán khóa AIza... (để trống nếu giữ nguyên khóa đã lưu)" />
                     <div class="field-hint" id="gemini-key-status">Chưa cấu hình. Lấy miễn phí tại aistudio.google.com</div>
                   </div>
+
+                  <div class="field-group" style="background: var(--brand-50); border: 1px solid var(--brand-100); border-radius: 10px; padding: 11px 13px;">
+                    <label style="display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-weight: 600; color: var(--brand-700); font-size: 13.5px;">
+                      <input type="checkbox" id="set-gemini-auto-route" checked style="margin-top: 3px; accent-color: var(--brand-600);" />
+                      <span>Tự động phân luồng &amp; xoay vòng đa Model khi chạm hạn mức (Khuyên dùng)</span>
+                    </label>
+                    <div class="field-hint" style="margin-top: 4px; padding-left: 22px;">
+                      Tự động dùng nhóm Flash Lite (500 lượt/ngày) + Gemma 4 (28.800 lượt/ngày) cho hỏi đáp &amp; tóm tắt; dùng nhóm Flash chuyên sâu cho soạn Công văn. Hết lượt model này tự động chuyển mượt sang model kế tiếp không gián đoạn.
+                    </div>
+                  </div>
+
                   <div class="form-two-col">
                     <div class="field-group">
-                      <label class="field-label" for="set-gemini-model">Mô hình Gemini</label>
-                      <select class="select" id="set-gemini-model">
-                        <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, chính xác, tiết kiệm)</option>
-                        <option value="gemini-2.5-pro">gemini-2.5-pro (Suy luận chuyên sâu)</option>
-                        <option value="gemini-2.0-flash">gemini-2.0-flash (Ổn định)</option>
-                      </select>
+                      <label class="field-label" for="set-gemini-model">Mô hình ưu tiên chính</label>
+                      <input class="input" id="set-gemini-model" type="text" list="gemini-model-suggestions" value="gemini-3.5-flash-lite" placeholder="VD: gemini-3.5-flash-lite" />
+                      <datalist id="gemini-model-suggestions">
+                        <option value="gemini-3.5-flash-lite"></option>
+                        <option value="gemini-3.1-flash-lite"></option>
+                        <option value="gemma-4-31b-it"></option>
+                        <option value="gemma-4-26b-it"></option>
+                        <option value="gemini-4-hydrogen"></option>
+                        <option value="gemini-3.8-flash"></option>
+                        <option value="gemini-3.6-flash"></option>
+                        <option value="gemini-3-flash"></option>
+                        <option value="gemini-2.5-flash-lite"></option>
+                        <option value="gemini-2.5-flash"></option>
+                      </datalist>
                     </div>
                     <div class="field-group">
                       <label class="field-label" for="set-gemini-embed">Mô hình Vector (Embedding)</label>
                       <input class="input" id="set-gemini-embed" type="text" value="gemini-embedding-001" />
                     </div>
                   </div>
+
+                  <details style="margin-bottom: 12px; border: 1px solid var(--border-subtle); border-radius: 8px; padding: 10px 12px; background: var(--bg-subtle);">
+                    <summary style="cursor: pointer; font-weight: 600; font-size: 13px; color: var(--text-primary);">
+                      Tùy chỉnh chuỗi xoay vòng Model theo từng tác vụ
+                    </summary>
+                    <div style="margin-top: 10px;">
+                      <div class="field-group">
+                        <label class="field-label" for="set-chain-qa">Chuỗi Hỏi đáp hàng ngày (Q&amp;A)</label>
+                        <input class="input" id="set-chain-qa" type="text" />
+                      </div>
+                      <div class="field-group">
+                        <label class="field-label" for="set-chain-draft">Chuỗi Soạn thảo Công văn / Kế hoạch</label>
+                        <input class="input" id="set-chain-draft" type="text" />
+                      </div>
+                      <div class="field-group">
+                        <label class="field-label" for="set-chain-media">Chuỗi Học Ảnh / PDF scan / Video / Audio</label>
+                        <input class="input" id="set-chain-media" type="text" />
+                      </div>
+                      <div class="field-group" style="margin-bottom: 0;">
+                        <label class="field-label" for="set-chain-summary">Chuỗi Tóm tắt tài liệu khi học</label>
+                        <input class="input" id="set-chain-summary" type="text" />
+                      </div>
+                    </div>
+                  </details>
+
+                  <div id="discovered-models-box" class="hidden" style="margin-bottom: 12px; padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-subtle); font-size: 12.5px;"></div>
                 </div>
 
                 <!-- OpenAI Fields -->
@@ -512,12 +557,35 @@
                   </div>
                 </div>
 
+                <div class="field-group" style="display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;">
+                  <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; font-weight: 500;">
+                    <input type="checkbox" id="set-enable-cache" checked style="accent-color: var(--brand-600);" />
+                    <span>Bật bộ nhớ đệm câu hỏi lặp lại (0ms • 0 lượt API)</span>
+                  </label>
+                  <button class="btn btn-ghost btn-sm" type="button" id="btn-clear-cache">Xóa bộ nhớ đệm</button>
+                </div>
+
                 <div class="header-actions" style="margin-top: 8px;">
                   <button class="btn btn-primary" type="submit" id="btn-save-settings">Lưu cấu hình AI</button>
+                  <button class="btn btn-secondary" type="button" id="btn-discover-models">Quét Model từ API Key</button>
                   <button class="btn btn-secondary" type="button" id="btn-test-ai">Kiểm tra kết nối</button>
                 </div>
                 <div id="test-ai-result" style="margin-top: 10px; font-size: 13px;"></div>
               </form>
+            </div>
+
+            <!-- Daily Quota & Cache Usage Panel -->
+            <div class="panel-card">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px;">
+                <div>
+                  <h2 class="panel-title">Theo dõi hạn mức API hôm nay</h2>
+                  <p class="panel-subtitle" style="margin: 0;" id="usage-summary-subtitle">
+                    Đếm số lượt gọi API thực tế trong ngày theo từng model và số lượt tiết kiệm nhờ Bộ nhớ đệm.
+                  </p>
+                </div>
+                <button class="btn btn-secondary btn-sm" type="button" id="btn-refresh-usage">Làm mới</button>
+              </div>
+              <div id="daily-usage-table-wrap" class="data-table-wrap"></div>
             </div>
           </div>
         </div>

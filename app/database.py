@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -9,12 +10,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from app.config import DB_PATH, DEFAULT_SETTINGS, DEFAULT_STATION_PROFILE
+from app.config import (
+    DB_PATH,
+    DEFAULT_SETTINGS,
+    DEFAULT_STATION_PROFILE,
+    lookup_model_rpd_limit,
+)
 
 
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def today_date_str() -> str:
+    """Return current local calendar date string (YYYY-MM-DD) for daily quota tracking."""
+    return datetime.now().strftime("%Y-%m-%d")
 
 
 class Database:
@@ -140,6 +151,25 @@ class Database:
                     citations_json TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS api_usage_daily (
+                    usage_date TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    task TEXT NOT NULL DEFAULT 'qa',
+                    calls INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (usage_date, provider, model, task)
+                );
+
+                CREATE TABLE IF NOT EXISTS qa_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    question TEXT NOT NULL,
+                    category_filter TEXT NOT NULL DEFAULT 'all',
+                    kb_signature TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
                 );
                 """
             )
@@ -646,6 +676,145 @@ class Database:
     def delete_draft(self, draft_id: int) -> None:
         with self.connect() as conn:
             conn.execute("DELETE FROM draft_documents WHERE id = ?", (draft_id,))
+
+    # ---------- Daily API Usage Tracking ----------
+
+    def record_api_usage(self, provider: str, model: str, task: str = "qa") -> None:
+        today = today_date_str()
+        clean_model = model.removeprefix("models/").strip()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO api_usage_daily(usage_date, provider, model, task, calls)
+                VALUES (?, ?, ?, ?, 1)
+                ON CONFLICT(usage_date, provider, model, task)
+                DO UPDATE SET calls = calls + 1
+                """,
+                (today, provider, clean_model, task),
+            )
+
+    def get_daily_usage(self, usage_date: str | None = None) -> dict[str, Any]:
+        target_date = usage_date or today_date_str()
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT provider, model, SUM(calls) AS total_calls
+                FROM api_usage_daily
+                WHERE usage_date = ?
+                GROUP BY provider, model
+                ORDER BY total_calls DESC, model ASC
+                """,
+                (target_date,),
+            ).fetchall()
+            task_rows = conn.execute(
+                """
+                SELECT model, task, calls
+                FROM api_usage_daily
+                WHERE usage_date = ?
+                """,
+                (target_date,),
+            ).fetchall()
+
+        tasks_by_model: dict[str, dict[str, int]] = {}
+        for tr in task_rows:
+            tasks_by_model.setdefault(tr["model"], {})[tr["task"]] = int(tr["calls"])
+
+        items = []
+        total_today = 0
+        for r in rows:
+            calls = int(r["total_calls"])
+            total_today += calls
+            model_id = r["model"]
+            limit = lookup_model_rpd_limit(model_id) if r["provider"] == "gemini" else None
+            items.append(
+                {
+                    "provider": r["provider"],
+                    "model": model_id,
+                    "calls": calls,
+                    "rpd_limit": limit,
+                    "tasks": tasks_by_model.get(model_id, {}),
+                }
+            )
+        return {
+            "date": target_date,
+            "total_calls": total_today,
+            "models": items,
+        }
+
+    # ---------- KB-Versioned Q&A Cache ----------
+
+    def get_kb_signature(self) -> str:
+        """Compute a fingerprint of ready documents + station profile to auto-invalidate stale cache."""
+        with self.connect() as conn:
+            doc_rows = conn.execute(
+                "SELECT id, content_hash, chunk_count FROM documents WHERE status = 'ready' ORDER BY id ASC"
+            ).fetchall()
+            prof_rows = conn.execute(
+                "SELECT key, value FROM station_profile ORDER BY key ASC"
+            ).fetchall()
+        payload = json.dumps(
+            {
+                "docs": [[r["id"], r["content_hash"], r["chunk_count"]] for r in doc_rows],
+                "profile": [[r["key"], r["value"]] for r in prof_rows],
+            },
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+    def get_cached_qa(self, cache_key: str, kb_signature: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT response_json, kb_signature FROM qa_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+            if not row or row["kb_signature"] != kb_signature:
+                return None
+            conn.execute(
+                "UPDATE qa_cache SET hit_count = hit_count + 1 WHERE cache_key = ?",
+                (cache_key,),
+            )
+            return json.loads(row["response_json"])
+
+    def set_cached_qa(
+        self,
+        *,
+        cache_key: str,
+        question: str,
+        category_filter: str,
+        kb_signature: str,
+        response: dict[str, Any],
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO qa_cache(cache_key, question, category_filter, kb_signature, response_json, hit_count, created_at)
+                VALUES (?, ?, ?, ?, ?, 0, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    kb_signature = excluded.kb_signature,
+                    response_json = excluded.response_json,
+                    created_at = excluded.created_at
+                """,
+                (
+                    cache_key,
+                    question[:500],
+                    category_filter or "all",
+                    kb_signature,
+                    json.dumps(response, ensure_ascii=False),
+                    utc_now_iso(),
+                ),
+            )
+
+    def clear_qa_cache(self) -> int:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM qa_cache")
+            return int(cur.rowcount)
+
+    def get_cache_stats(self) -> dict[str, int]:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS entries, COALESCE(SUM(hit_count), 0) AS hits FROM qa_cache"
+            ).fetchone()
+            return {"entries": int(row["entries"]), "hits": int(row["hits"])}
 
     # ---------- Row Mappers ----------
 

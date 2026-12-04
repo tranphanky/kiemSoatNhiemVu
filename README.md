@@ -19,9 +19,11 @@ Hệ thống **Siêu Trợ Lý AI chạy cục bộ / mạng nội bộ** đư�
    - Tự động gắn thông tin từ **Hồ sơ Trạm Y tế** (Cơ quan chủ quản, Tên Trạm, Ký hiệu văn bản, Địa danh, Chức danh & Họ tên Trưởng Trạm) và đối chiếu số liệu từ Kho Kiến thức.
    - Xem trước trực tiếp trên trang **A4 chuẩn Times New Roman**, chỉnh sửa trực tiếp và **xuất file Word (`.docx`)** đúng lề chuẩn (Trái 3cm, Phải 1.5cm, Trên/Dưới 2cm).
 
-4. **Linh hoạt nền tảng AI & Bảo mật dữ liệu tại Trạm**
+4. **Tự động phân luồng & Xoay vòng đa Model (Tối ưu tối đa hạn mức miễn phí)**
    - Toàn bộ tài liệu, cơ sở dữ liệu tri thức (`data/knowledge.db`) và lịch sử hội thoại lưu cục bộ ngay trên máy tính Trạm Y tế.
-   - Mặc định hỗ trợ **Google Gemini** (mạnh tiếng Việt & xử lý đa phương tiện Ảnh/Video/PDF scan), đồng thời cho phép chuyển sang **OpenAI** hoặc máy chủ cục bộ tương thích (**Ollama**) ngay trong mục Cài đặt.
+   - Mặc định dùng **Google Gemini** kết hợp bộ **Smart Auto-Router**: tự động phân bổ các model hạn mức cao (`Gemini 3.5/3.1 Flash Lite`, `Gemma 4 31B/26B`) cho hỏi đáp & tóm tắt, ưu tiên model chuyên sâu cho soạn Công văn, và **tự động xoay vòng sang model kế tiếp khi gặp lỗi 429/404/503**.
+   - Tích hợp nút **Quét Model từ API Key** để dò chính xác mã model đang mở trên tài khoản của bạn, **Bộ nhớ đệm Q&A** (tốn 0 lượt API cho câu hỏi lặp lại, tự làm mới khi có tài liệu mới) và **Bảng theo dõi hạn mức API hôm nay**.
+   - Hỗ trợ chuyển sang **OpenAI**, **Groq** hoặc máy chủ nội bộ **Ollama** ngay trong mục Cài đặt.
 
 ## Cài đặt & Khởi chạy nhanh
 
@@ -42,7 +44,7 @@ Truy cập trên trình duyệt: `http://localhost:8000` (các máy khác trong 
 
 1. Mở mục **Hồ sơ & Cài đặt** trên giao diện web.
 2. Điền thông tin **Hồ sơ Trạm Y tế** của bạn và bấm **Lưu Hồ sơ Trạm Y tế**.
-3. Dán **Google Gemini API Key** (có thể tạo miễn phí tại [Google AI Studio](https://aistudio.google.com)) hoặc chuyển sang **OpenAI / Ollama**, sau đó bấm **Lưu cấu hình AI** và **Kiểm tra kết nối**.
+3. Dán **Google Gemini API Key** (tạo tại [Google AI Studio](https://aistudio.google.com/apikey)), bấm **Quét Model từ API Key** để hệ thống tự dò và điền đúng chuỗi model đang mở cho tài khoản của bạn, sau đó bấm **Kiểm tra kết nối**.
 
 ## Chạy kiểm thử tự động
 

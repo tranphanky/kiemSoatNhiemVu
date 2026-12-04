@@ -1,4 +1,4 @@
-"""Configuration, paths, supported formats, and text utilities."""
+"""Configuration, paths, supported formats, model routing defaults, and text utilities."""
 
 from __future__ import annotations
 
@@ -59,11 +59,54 @@ MIME_BY_EXT: dict[str, str] = {
     ".avi": "video/x-msvideo",
 }
 
+# Task-specific default Gemini model routing chains optimized for high-quota + auto-fallback
+DEFAULT_GEMINI_QA_CHAIN = (
+    "gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemma-4-31b-it, "
+    "gemma-4-26b-it, gemini-2.5-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-3-flash, gemini-2.5-flash"
+)
+DEFAULT_GEMINI_DRAFT_CHAIN = (
+    "gemini-4-hydrogen, gemini-3.8-flash, gemini-3.6-flash, gemini-3-flash, "
+    "gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-2.5-flash-lite, gemma-4-31b-it, gemini-2.5-flash"
+)
+DEFAULT_GEMINI_MEDIA_CHAIN = (
+    "gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.8-flash, "
+    "gemini-3.6-flash, gemini-3-flash, gemini-2.5-flash-lite, gemini-2.5-flash"
+)
+DEFAULT_GEMINI_SUMMARY_CHAIN = (
+    "gemma-4-31b-it, gemma-4-26b-it, gemini-3.5-flash-lite, "
+    "gemini-3.1-flash-lite, gemini-2.5-flash-lite, gemini-2.5-flash"
+)
+
+# Reference daily limits (RPD) for quota display in Settings UI
+GEMINI_RPD_LIMITS: dict[str, int] = {
+    "gemini-3.5-flash-lite": 500,
+    "gemini-3.1-flash-lite": 500,
+    "gemma-4-31b-it": 14400,
+    "gemma-4-31b": 14400,
+    "gemma-4-26b-it": 14400,
+    "gemma-4-26b": 14400,
+    "gemini-4-hydrogen": 20,
+    "gemini-3.8-flash": 20,
+    "gemini-3.6-flash": 20,
+    "gemini-3-flash": 20,
+    "gemini-2.5-flash-lite": 20,
+    "gemini-embedding-001": 1000,
+    "gemini-embedding-1": 1000,
+    "gemini-embedding-2": 1000,
+    "gemini-embedding-exp-03-07": 1000,
+}
+
 DEFAULT_SETTINGS: dict[str, str] = {
     "provider": "gemini",
     "gemini_api_key": os.environ.get("GEMINI_API_KEY", ""),
-    "gemini_model": "gemini-2.5-flash",
+    "gemini_model": "gemini-3.5-flash-lite",
     "gemini_embedding_model": "gemini-embedding-001",
+    "gemini_auto_route": "true",
+    "gemini_qa_chain": DEFAULT_GEMINI_QA_CHAIN,
+    "gemini_draft_chain": DEFAULT_GEMINI_DRAFT_CHAIN,
+    "gemini_media_chain": DEFAULT_GEMINI_MEDIA_CHAIN,
+    "gemini_summary_chain": DEFAULT_GEMINI_SUMMARY_CHAIN,
+    "gemini_discovered_models": "[]",
     "openai_api_key": os.environ.get("OPENAI_API_KEY", ""),
     "openai_base_url": "https://api.openai.com/v1",
     "openai_model": "gpt-4o-mini",
@@ -72,6 +115,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "chunk_size": "900",
     "chunk_overlap": "150",
     "strict_green_threshold": "0.95",
+    "enable_qa_cache": "true",
 }
 
 DEFAULT_STATION_PROFILE: dict[str, str] = {
@@ -158,3 +202,14 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return max(1, int(len(text) / 3.2))
+
+
+def lookup_model_rpd_limit(model_id: str) -> int | None:
+    """Return known reference daily RPD limit for a Gemini/Gemma model ID."""
+    m = model_id.lower().removeprefix("models/")
+    if m in GEMINI_RPD_LIMITS:
+        return GEMINI_RPD_LIMITS[m]
+    for prefix, limit in GEMINI_RPD_LIMITS.items():
+        if m.startswith(prefix):
+            return limit
+    return None
