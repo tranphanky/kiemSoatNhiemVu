@@ -1,0 +1,370 @@
+"""FastAPI web server for Siêu Trợ Lý Trạm Y Tế."""
+
+from __future__ import annotations
+
+import io
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.ai_provider import AIProvider
+from app.config import ALL_SUPPORTED_EXTS, DOCUMENT_TYPES, STATIC_DIR
+from app.database import Database
+from app.document_studio import build_nd30_docx_bytes, generate_official_document
+from app.ingestion import ingest_uploaded_file
+from app.retrieval import hybrid_search
+from app.sample_data import load_sample_knowledge
+from app.verification import answer_question
+
+db = Database()
+
+app = FastAPI(
+    title="Siêu Trợ Lý Trạm Y Tế",
+    description="Hệ thống tri thức chuyên môn, hỏi đáp xác thực 2 mức (Tích xanh / Tích vàng) và soạn thảo văn bản chuẩn Nghị định 30/2020/NĐ-CP.",
+    version="1.0.0",
+)
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+# ---------- Request Models ----------
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=4000)
+    conversation_id: int | None = None
+    category_filter: str | None = None
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=1000)
+    top_k: int = Field(default=6, ge=1, le=12)
+    category_filter: str | None = None
+
+
+class DraftGenerateRequest(BaseModel):
+    doc_type: str = Field(default="cong_van")
+    prompt: str = Field(..., min_length=3, max_length=4000)
+    recipient: str = ""
+    doc_number: str = ""
+    extra_notes: str = ""
+
+
+class DraftUpdateRequest(BaseModel):
+    doc_number: str | None = None
+    title: str | None = None
+    recipient: str | None = None
+    body_markdown: str | None = None
+    structured: dict[str, Any] | None = None
+
+
+class SettingsUpdateRequest(BaseModel):
+    provider: str | None = None
+    gemini_api_key: str | None = None
+    gemini_model: str | None = None
+    gemini_embedding_model: str | None = None
+    openai_api_key: str | None = None
+    openai_base_url: str | None = None
+    openai_model: str | None = None
+    openai_embedding_model: str | None = None
+    top_k_chunks: str | None = None
+    chunk_size: str | None = None
+    chunk_overlap: str | None = None
+    strict_green_threshold: str | None = None
+
+
+class StationProfileUpdateRequest(BaseModel):
+    parent_agency: str | None = None
+    station_name: str | None = None
+    station_code: str | None = None
+    locality: str | None = None
+    address: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    head_title: str | None = None
+    head_name: str | None = None
+    population_notes: str | None = None
+    special_notes: str | None = None
+
+
+def _public_settings(settings: dict[str, str]) -> dict[str, Any]:
+    """Return settings to UI with masked preview for API keys while preserving status flags."""
+    ai = AIProvider(settings)
+    masked = dict(settings)
+    for key_field in ("gemini_api_key", "openai_api_key"):
+        val = settings.get(key_field, "")
+        masked[f"{key_field}_configured"] = bool(val.strip())
+        if len(val) > 10:
+            masked[f"{key_field}_masked"] = f"{val[:5]}••••••{val[-4:]}"
+        elif val:
+            masked[f"{key_field}_masked"] = "••••••"
+        else:
+            masked[f"{key_field}_masked"] = ""
+        # Do not send raw secret back on GET; user writes new value only when changing
+        masked[key_field] = ""
+    masked["ai_ready"] = ai.has_api_key
+    masked["active_model_label"] = ai.active_model_label
+    return masked
+
+
+# ---------- Root SPA & Health ----------
+
+
+@app.get("/", include_in_schema=False)
+async def serve_spa():
+    index_file = STATIC_DIR / "index.html"
+    if not index_file.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy giao diện static/index.html")
+    return FileResponse(index_file)
+
+
+@app.get("/api/health")
+async def health():
+    settings = db.get_settings()
+    ai = AIProvider(settings)
+    return {
+        "status": "ok",
+        "ai_ready": ai.has_api_key,
+        "provider": ai.provider,
+        "model": ai.active_model_label,
+        "stats": db.get_kb_stats(),
+    }
+
+
+@app.get("/api/bootstrap")
+async def bootstrap():
+    settings = db.get_settings()
+    return {
+        "stats": db.get_kb_stats(),
+        "settings": _public_settings(settings),
+        "station_profile": db.get_station_profile(),
+        "document_types": DOCUMENT_TYPES,
+        "supported_extensions": sorted(ALL_SUPPORTED_EXTS),
+        "documents": db.list_documents(),
+        "conversations": db.list_conversations(),
+        "drafts": db.list_drafts(),
+    }
+
+
+# ---------- Knowledge Base (Learn Once) ----------
+
+
+@app.get("/api/documents")
+async def list_documents():
+    return {"documents": db.list_documents(), "stats": db.get_kb_stats()}
+
+
+@app.post("/api/documents/upload")
+async def upload_documents(
+    files: list[UploadFile] = File(...),
+    category: str = Form(default="Tài liệu chung"),
+    force: bool = Form(default=False),
+):
+    results: list[dict[str, Any]] = []
+    errors: list[dict[str, str]] = []
+
+    for upload in files:
+        filename = upload.filename or "untitled.txt"
+        try:
+            content = await upload.read()
+            if not content:
+                raise ValueError("Tệp trống (0 byte).")
+            res = await ingest_uploaded_file(
+                db=db,
+                filename=filename,
+                file_bytes=content,
+                category=category,
+                force=force,
+            )
+            results.append(res)
+        except Exception as exc:
+            errors.append({"filename": filename, "error": str(exc)})
+
+    return {
+        "results": results,
+        "errors": errors,
+        "documents": db.list_documents(),
+        "stats": db.get_kb_stats(),
+    }
+
+
+@app.post("/api/documents/load-samples")
+async def api_load_samples():
+    outcome = await load_sample_knowledge(db)
+    return {
+        **outcome,
+        "documents": db.list_documents(),
+        "station_profile": db.get_station_profile(),
+        "stats": db.get_kb_stats(),
+    }
+
+
+@app.get("/api/documents/{doc_id}/chunks")
+async def get_document_chunks(doc_id: int):
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    return {"document": doc, "chunks": db.get_document_chunks(doc_id)}
+
+
+@app.delete("/api/documents/{doc_id}")
+async def delete_document(doc_id: int):
+    removed = db.delete_document(doc_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    stored = Path(removed.get("stored_path", ""))
+    if stored.exists() and stored.is_file():
+        try:
+            stored.unlink()
+        except OSError:
+            pass
+    return {"deleted": True, "id": doc_id, "stats": db.get_kb_stats()}
+
+
+@app.post("/api/knowledge/search")
+async def search_knowledge(req: SearchRequest):
+    return await hybrid_search(
+        db=db,
+        query=req.query,
+        top_k=req.top_k,
+        category_filter=req.category_filter,
+    )
+
+
+# ---------- Verified Q&A Chat ----------
+
+
+@app.get("/api/conversations")
+async def list_conversations():
+    return {"conversations": db.list_conversations()}
+
+
+@app.get("/api/conversations/{conv_id}/messages")
+async def get_conversation_messages(conv_id: int):
+    return {"conversation_id": conv_id, "messages": db.get_messages(conv_id)}
+
+
+@app.delete("/api/conversations/{conv_id}")
+async def delete_conversation(conv_id: int):
+    db.delete_conversation(conv_id)
+    return {"deleted": True, "id": conv_id}
+
+
+@app.post("/api/chat")
+async def chat(req: ChatRequest):
+    result = await answer_question(
+        db=db,
+        question=req.question.strip(),
+        conversation_id=req.conversation_id,
+        category_filter=req.category_filter,
+    )
+    return {
+        **result,
+        "conversations": db.list_conversations(),
+        "stats": db.get_kb_stats(),
+    }
+
+
+# ---------- Official Document Drafting & DOCX Export ----------
+
+
+@app.get("/api/drafts")
+async def list_drafts():
+    return {"drafts": db.list_drafts()}
+
+
+@app.post("/api/drafts/generate")
+async def generate_draft(req: DraftGenerateRequest):
+    draft = await generate_official_document(
+        db=db,
+        doc_type=req.doc_type,
+        prompt=req.prompt.strip(),
+        recipient=req.recipient.strip(),
+        doc_number=req.doc_number.strip(),
+        extra_notes=req.extra_notes.strip(),
+    )
+    return {"draft": draft, "drafts": db.list_drafts(), "stats": db.get_kb_stats()}
+
+
+@app.put("/api/drafts/{draft_id}")
+async def update_draft(draft_id: int, req: DraftUpdateRequest):
+    payload = {k: v for k, v in req.model_dump().items() if v is not None}
+    updated = db.update_draft(draft_id, payload)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản thảo văn bản.")
+    return {"draft": updated}
+
+
+@app.delete("/api/drafts/{draft_id}")
+async def delete_draft(draft_id: int):
+    db.delete_draft(draft_id)
+    return {"deleted": True, "id": draft_id, "stats": db.get_kb_stats()}
+
+
+@app.get("/api/drafts/{draft_id}/export-docx")
+async def export_draft_docx(draft_id: int):
+    draft = db.get_draft(draft_id)
+    if not draft:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản thảo văn bản.")
+    profile = db.get_station_profile()
+    docx_bytes = build_nd30_docx_bytes(draft, profile)
+
+    safe_title = re.sub(r"[^\w\-\sÀ-ỹĐđ]", "", draft["title"] or "van_ban").strip()[:60]
+    safe_title = re.sub(r"\s+", "_", safe_title) or "van_ban_TYT"
+    filename = f"{safe_title}.docx"
+    ascii_fallback = re.sub(r"[^\x20-\x7E]", "_", filename)
+
+    return StreamingResponse(
+        io.BytesIO(docx_bytes),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_fallback}"; '
+                f"filename*=UTF-8''{quote(filename)}"
+            )
+        },
+    )
+
+
+# ---------- Settings & Station Profile ----------
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return {"settings": _public_settings(db.get_settings())}
+
+
+@app.put("/api/settings")
+async def update_settings(req: SettingsUpdateRequest):
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    # Preserve existing secrets if left blank during save
+    for secret_key in ("gemini_api_key", "openai_api_key"):
+        if secret_key in updates and updates[secret_key] == "":
+            updates.pop(secret_key)
+    updated = db.update_settings(updates)
+    return {"settings": _public_settings(updated)}
+
+
+@app.post("/api/settings/test")
+async def test_settings():
+    ai = AIProvider(db.get_settings())
+    return await ai.test_connection()
+
+
+@app.get("/api/station-profile")
+async def get_station_profile():
+    return {"station_profile": db.get_station_profile()}
+
+
+@app.put("/api/station-profile")
+async def update_station_profile(req: StationProfileUpdateRequest):
+    updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    updated = db.update_station_profile(updates)
+    return {"station_profile": updated}

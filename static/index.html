@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Siêu Trợ Lý Trạm Y Tế — Hỏi đáp xác thực &amp; Soạn thảo văn bản</title>
+  <meta name="description" content="Hệ thống Siêu Trợ Lý AI cục bộ cho Trạm Y tế Việt Nam: học tài liệu đa định dạng một lần, tra cứu không đọc lại tiết kiệm token, xác thực Tích xanh / Tích vàng và soạn thảo công văn chuẩn Nghị định 30/2020/NĐ-CP." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar" aria-label="Điều hướng chính">
+      <div class="brand-header">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 4v16M4 12h16" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Siêu Trợ Lý Y Tế</div>
+          <div class="brand-subtitle" id="sidebar-station-name">Trạm Y tế cơ sở</div>
+        </div>
+      </div>
+
+      <nav class="nav-menu">
+        <button class="nav-btn active" data-view="chat" id="nav-chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Hỏi đáp Trợ lý</span>
+        </button>
+
+        <button class="nav-btn" data-view="documents" id="nav-documents">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <line x1="16" y1="13" x2="8" y2="13" />
+            <line x1="16" y1="17" x2="8" y2="17" />
+          </svg>
+          <span>Soạn thảo Văn bản</span>
+          <span class="nav-badge" id="badge-drafts">0</span>
+        </button>
+
+        <button class="nav-btn" data-view="knowledge" id="nav-knowledge">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="9" ry="3" />
+            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3" />
+            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+          </svg>
+          <span>Kho Kiến thức</span>
+          <span class="nav-badge" id="badge-docs">0</span>
+        </button>
+
+        <button class="nav-btn" data-view="settings" id="nav-settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+          </svg>
+          <span>Hồ sơ &amp; Cài đặt</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-header">
+          <span>Hội thoại gần đây</span>
+          <button class="btn-link-sm" id="btn-new-chat" type="button">+ Mới</button>
+        </div>
+        <div class="conv-list" id="conv-list">
+          <div class="empty-state" style="padding: 14px 6px; font-size: 12.5px;">Chưa có cuộc hỏi đáp nào</div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="ai-status-box">
+          <div class="ai-status-row">
+            <span class="status-dot local" id="ai-status-dot"></span>
+            <span id="ai-status-label">Chế độ cục bộ</span>
+          </div>
+          <div class="ai-status-meta" id="ai-status-meta">0 tài liệu • 0 đoạn tri thức</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <div class="mobile-topbar">
+        <button class="menu-toggle" id="btn-mobile-menu" type="button">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="6" x2="21" y2="6" />
+            <line x1="3" y1="12" x2="21" y2="12" />
+            <line x1="3" y1="18" x2="21" y2="18" />
+          </svg>
+          Menu
+        </button>
+        <strong style="font-size: 14px;">Siêu Trợ Lý Trạm Y Tế</strong>
+        <button class="btn btn-sm btn-secondary" id="btn-mobile-new-chat" type="button">+ Hỏi mới</button>
+      </div>
+
+      <!-- ==================== VIEW 1: CHAT Q&A ==================== -->
+      <section class="view-panel active" id="view-chat">
+        <header class="view-header">
+          <div>
+            <h1>Hỏi đáp Siêu Trợ Lý</h1>
+            <p>Tra cứu trực tiếp từ Kho Kiến thức đã học — không đọc lại toàn bộ tệp gốc, tiết kiệm tối đa token.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary btn-sm" id="btn-chat-load-samples" type="button">Nạp tài liệu mẫu</button>
+            <button class="btn btn-primary btn-sm" id="btn-chat-new" type="button">+ Hội thoại mới</button>
+          </div>
+        </header>
+
+        <div class="chat-container">
+          <div class="chat-stream" id="chat-stream">
+            <!-- Rendered dynamically -->
+          </div>
+
+          <div class="chat-composer-wrap">
+            <form class="chat-composer" id="chat-form">
+              <textarea
+                id="chat-input"
+                class="chat-input"
+                rows="2"
+                placeholder="Nhập câu hỏi chuyên môn, quy trình, lịch tiêm, số liệu hoặc yêu cầu tra cứu... (Enter để gửi, Shift+Enter xuống dòng)"
+              ></textarea>
+              <div class="composer-footer">
+                <div class="composer-controls">
+                  <select id="chat-category-filter" class="select-compact" aria-label="Lọc theo nhóm tài liệu">
+                    <option value="all">Tất cả tài liệu đã học</option>
+                    <option value="Chuyên môn y tế">Chuyên môn y tế</option>
+                    <option value="Kế hoạch & Phòng dịch">Kế hoạch &amp; Phòng dịch</option>
+                    <option value="Quy định hành chính">Quy định hành chính</option>
+                    <option value="Công văn & Biểu mẫu">Công văn &amp; Biểu mẫu</option>
+                    <option value="Báo cáo & Số liệu">Báo cáo &amp; Số liệu</option>
+                    <option value="Tài liệu chung">Tài liệu chung</option>
+                  </select>
+                </div>
+                <button class="btn btn-primary" id="btn-send-chat" type="submit">
+                  <span>Gửi câu hỏi</span>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <line x1="22" y1="2" x2="11" y2="13" />
+                    <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                  </svg>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 2: DOCUMENT STUDIO ==================== -->
+      <section class="view-panel" id="view-documents">
+        <header class="view-header">
+          <div>
+            <h1>Soạn thảo Công văn &amp; Văn bản Trạm Y tế</h1>
+            <p>Chuẩn thể thức Nghị định 30/2020/NĐ-CP • Tự động gắn thông tin Trạm &amp; số liệu từ Kho Kiến thức • Xuất file Word (.docx).</p>
+          </div>
+        </header>
+
+        <div class="studio-layout">
+          <div class="studio-controls">
+            <form id="draft-form">
+              <div class="field-group">
+                <label class="field-label" for="draft-type">Loại văn bản</label>
+                <select class="select" id="draft-type"></select>
+                <div class="field-hint" id="draft-type-desc"></div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="draft-prompt">Nội dung cần soạn thảo</label>
+                <textarea
+                  class="textarea"
+                  id="draft-prompt"
+                  rows="4"
+                  placeholder="Ví dụ: Lập kế hoạch triển khai buổi tiêm chủng mở rộng ngày 25-26 tháng tới tại Trạm Y tế, đảm bảo quy trình 4 bước và hộp cấp cứu phản vệ..."
+                  required
+                ></textarea>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="draft-recipient">Kính gửi (nếu có)</label>
+                <input class="input" id="draft-recipient" type="text" placeholder="VD: Ủy ban nhân dân xã; Trung tâm Y tế huyện" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="draft-number">Số / Ký hiệu văn bản (tùy chọn)</label>
+                <input class="input" id="draft-number" type="text" placeholder="VD: Số: 15/KH-TYT (để trống sẽ tự gợi ý)" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label" for="draft-extra">Số liệu / ghi chú bổ sung (tùy chọn)</label>
+                <textarea class="textarea" id="draft-extra" rows="2" placeholder="VD: Dự kiến 45 trẻ tiêm, thời gian 07h30 ngày 25/12..."></textarea>
+              </div>
+
+              <button class="btn btn-primary" style="width: 100%;" id="btn-generate-draft" type="submit">
+                Soạn thảo văn bản ngay
+              </button>
+            </form>
+
+            <div class="draft-history-list">
+              <div class="sidebar-section-header" style="padding: 0 0 4px;">
+                <span>Văn bản đã lưu</span>
+              </div>
+              <div id="draft-list">
+                <div class="empty-state" style="padding: 14px 6px;">Chưa có bản thảo nào</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-preview-area">
+            <div class="preview-toolbar" id="preview-toolbar">
+              <div id="draft-verify-indicator"></div>
+              <div class="header-actions">
+                <button class="btn btn-secondary btn-sm hidden" id="btn-toggle-edit-draft" type="button">Chỉnh sửa trực tiếp</button>
+                <button class="btn btn-secondary btn-sm hidden" id="btn-copy-draft" type="button">Sao chép chữ</button>
+                <button class="btn btn-primary btn-sm hidden" id="btn-export-docx" type="button">Tải file Word (.docx)</button>
+              </div>
+            </div>
+
+            <!-- Inline edit box (toggled) -->
+            <div class="panel-card hidden" id="draft-editor-panel" style="width: 100%; max-width: 794px;">
+              <div class="form-two-col">
+                <div class="field-group">
+                  <label class="field-label" for="edit-draft-number">Số / Ký hiệu</label>
+                  <input class="input" id="edit-draft-number" type="text" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="edit-draft-recipient">Kính gửi</label>
+                  <input class="input" id="edit-draft-recipient" type="text" />
+                </div>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="edit-draft-title">Tiêu đề / Trích yếu</label>
+                <input class="input" id="edit-draft-title" type="text" />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="edit-draft-body">Nội dung văn bản</label>
+                <textarea class="textarea" id="edit-draft-body" rows="12"></textarea>
+              </div>
+              <div class="header-actions" style="justify-content: flex-end;">
+                <button class="btn btn-secondary btn-sm" id="btn-cancel-edit-draft" type="button">Đóng</button>
+                <button class="btn btn-primary btn-sm" id="btn-save-edit-draft" type="button">Lưu thay đổi</button>
+              </div>
+            </div>
+
+            <!-- Live A4 Preview -->
+            <article class="a4-paper" id="draft-a4-preview">
+              <div class="empty-state" style="padding: 120px 24px; font-family: var(--font-sans);">
+                <h2 style="font-size: 17px; color: var(--text-primary); margin: 0 0 8px;">Khung xem trước văn bản chuẩn Nghị định 30</h2>
+                <p style="margin: 0; max-width: 440px; margin-inline: auto;">
+                  Chọn loại văn bản bên trái và mô tả yêu cầu. Hệ thống sẽ tự động lấy thông tin Trạm Y tế và đối chiếu Kho Kiến thức để soạn thảo hoàn chỉnh, sẵn sàng tải file Word (.docx).
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: KNOWLEDGE BASE ==================== -->
+      <section class="view-panel" id="view-knowledge">
+        <header class="view-header">
+          <div>
+            <h1>Kho Kiến thức Trạm Y tế</h1>
+            <p>Học một lần duy nhất (PDF, Word, Excel, Ảnh, Video, Audio) → Lưu thành tri thức đã lập chỉ mục → Không bao giờ phải đọc lại toàn bộ tệp.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-secondary btn-sm" id="btn-kb-load-samples" type="button">Nạp 3 tài liệu mẫu</button>
+          </div>
+        </header>
+
+        <div class="page-scroll">
+          <div class="page-inner">
+            <div class="stats-strip">
+              <div class="stat-tile">
+                <div class="stat-label">Tài liệu đã học</div>
+                <div class="stat-value" id="stat-docs">0</div>
+                <div class="stat-sub">Lưu cục bộ an toàn</div>
+              </div>
+              <div class="stat-tile">
+                <div class="stat-label">Đoạn tri thức (Index)</div>
+                <div class="stat-value" id="stat-chunks">0</div>
+                <div class="stat-sub">Hybrid Vector + FTS5</div>
+              </div>
+              <div class="stat-tile">
+                <div class="stat-label">Tổng dung lượng tri thức</div>
+                <div class="stat-value" id="stat-tokens">0</div>
+                <div class="stat-sub">Token đã nén vào chỉ mục</div>
+              </div>
+              <div class="stat-tile">
+                <div class="stat-label">Câu trả lời Tích Xanh 100%</div>
+                <div class="stat-value" id="stat-green">0</div>
+                <div class="stat-sub" id="stat-green-sub">Trên tổng số lượt hỏi đáp</div>
+              </div>
+            </div>
+
+            <!-- Upload Card -->
+            <div class="panel-card">
+              <h2 class="panel-title">Tải tài liệu cho Siêu Trợ Lý học</h2>
+              <p class="panel-subtitle">Tài liệu tải lên sẽ được trích xuất chữ, bảng biểu, OCR ảnh hoặc bóc băng video/audio <strong>một lần duy nhất</strong> rồi lưu vĩnh viễn vào cơ sở tri thức.</p>
+
+              <div class="upload-zone" id="upload-zone" tabindex="0" role="button" aria-label="Chọn hoặc kéo thả tệp tài liệu">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#0f766e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+                <div class="upload-zone-title">Kéo thả tệp vào đây hoặc bấm để chọn nhiều tệp</div>
+                <div class="upload-zone-formats">
+                  Hỗ trợ: <strong>PDF</strong> (cả bản scan), <strong>Word (.docx)</strong>, <strong>Excel (.xlsx, .csv)</strong>, <strong>Ảnh (.jpg, .png, .webp)</strong>, <strong>Video (.mp4, .mov, .webm)</strong>, <strong>Âm thanh (.mp3, .wav, .m4a)</strong>, <strong>TXT/MD</strong>
+                </div>
+                <input type="file" id="file-input" multiple class="hidden" />
+              </div>
+
+              <div class="upload-toolbar">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                  <label class="field-label" for="upload-category" style="margin: 0;">Phân loại:</label>
+                  <select class="select" id="upload-category" style="width: auto; min-width: 210px;">
+                    <option value="Chuyên môn y tế">Chuyên môn y tế</option>
+                    <option value="Kế hoạch & Phòng dịch">Kế hoạch &amp; Phòng dịch</option>
+                    <option value="Quy định hành chính">Quy định hành chính</option>
+                    <option value="Công văn & Biểu mẫu">Công văn &amp; Biểu mẫu</option>
+                    <option value="Báo cáo & Số liệu">Báo cáo &amp; Số liệu</option>
+                    <option value="Tài liệu chung">Tài liệu chung</option>
+                  </select>
+                </div>
+                <div id="upload-progress-text" style="font-size: 13px; font-weight: 600; color: var(--brand-700);"></div>
+              </div>
+            </div>
+
+            <!-- Instant Search Test -->
+            <div class="panel-card">
+              <h2 class="panel-title">Kiểm tra tra cứu nhanh trong Kho Kiến thức</h2>
+              <p class="panel-subtitle">Thử nhập từ khóa (có dấu hoặc không dấu) để xem hệ thống lọc ra đúng đoạn tri thức trong vài mili-giây mà không cần đọc lại toàn bộ tài liệu.</p>
+              <form class="search-row" id="kb-search-form">
+                <input class="input" id="kb-search-input" type="text" placeholder="VD: lịch tiêm chủng hàng tháng, adrenalin phản vệ, báo cáo tuần..." />
+                <button class="btn btn-primary" type="submit">Tra cứu</button>
+              </form>
+              <div id="kb-search-results" style="margin-top: 12px;"></div>
+            </div>
+
+            <!-- Learned Documents Table -->
+            <div class="panel-card">
+              <h2 class="panel-title">Danh sách tài liệu đã học</h2>
+              <p class="panel-subtitle">Mỗi tài liệu sau khi đạt trạng thái <strong>Đã học</strong> sẽ được truy xuất siêu tốc qua chỉ mục tri thức.</p>
+              <div class="data-table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Tài liệu &amp; Tóm tắt tri thức</th>
+                      <th>Định dạng</th>
+                      <th>Phân loại</th>
+                      <th>Số đoạn đã học</th>
+                      <th>Trạng thái</th>
+                      <th style="text-align: right;">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody id="docs-table-body">
+                    <tr><td colspan="6" class="empty-state">Chưa có tài liệu nào. Hãy tải tệp lên hoặc bấm "Nạp 3 tài liệu mẫu".</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 4: SETTINGS & STATION PROFILE ==================== -->
+      <section class="view-panel" id="view-settings">
+        <header class="view-header">
+          <div>
+            <h1>Hồ sơ Trạm Y tế &amp; Cấu hình AI</h1>
+            <p>Khai báo thông tin Trạm Y tế để tự động điền vào công văn chuẩn Nghị định 30 và chọn mô hình AI xử lý.</p>
+          </div>
+        </header>
+
+        <div class="page-scroll">
+          <div class="page-inner">
+            <div class="settings-grid">
+              <!-- Station Profile -->
+              <form class="panel-card" id="station-form">
+                <h2 class="panel-title">Hồ sơ Trạm Y tế</h2>
+                <p class="panel-subtitle">Thông tin này được tự động gắn vào tiêu đề công văn, kế hoạch, báo cáo và bối cảnh trả lời.</p>
+
+                <div class="field-group">
+                  <label class="field-label" for="prof-parent-agency">Cơ quan chủ quản (dòng trên bên trái công văn)</label>
+                  <input class="input" id="prof-parent-agency" type="text" placeholder="VD: TRUNG TÂM Y TẾ HUYỆN ... hoặc UBND XÃ ..." />
+                </div>
+
+                <div class="form-two-col">
+                  <div class="field-group">
+                    <label class="field-label" for="prof-station-name">Tên Trạm Y tế</label>
+                    <input class="input" id="prof-station-name" type="text" placeholder="VD: TRẠM Y TẾ XÃ AN BÌNH" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="prof-station-code">Ký hiệu đơn vị trên số công văn</label>
+                    <input class="input" id="prof-station-code" type="text" placeholder="VD: TYT" />
+                  </div>
+                </div>
+
+                <div class="form-two-col">
+                  <div class="field-group">
+                    <label class="field-label" for="prof-locality">Địa danh ban hành văn bản</label>
+                    <input class="input" id="prof-locality" type="text" placeholder="VD: An Bình, Đông Anh" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="prof-phone">Số điện thoại liên hệ / trực</label>
+                    <input class="input" id="prof-phone" type="text" placeholder="VD: 024.3888.xxxx" />
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="prof-address">Địa chỉ Trạm Y tế</label>
+                  <input class="input" id="prof-address" type="text" placeholder="Thôn/Xóm, Xã/Phường, Huyện/Quận, Tỉnh/TP" />
+                </div>
+
+                <div class="form-two-col">
+                  <div class="field-group">
+                    <label class="field-label" for="prof-head-title">Chức danh người ký</label>
+                    <input class="input" id="prof-head-title" type="text" placeholder="VD: TRƯỞNG TRẠM" />
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="prof-head-name">Họ tên người ký</label>
+                    <input class="input" id="prof-head-name" type="text" placeholder="VD: BS. Nguyễn Văn Minh" />
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="prof-population">Đặc điểm dân số, thôn/ấp, địa bàn</label>
+                  <textarea class="textarea" id="prof-population" rows="2" placeholder="VD: Dân số 12.000 người, 6 thôn, vùng trọng điểm sốt xuất huyết..."></textarea>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="prof-notes">Ghi chú đặc thù công việc Trạm</label>
+                  <textarea class="textarea" id="prof-notes" rows="2" placeholder="VD: Tiêm chủng ngày 25-26 hàng tháng, khám BHYT ban đầu..."></textarea>
+                </div>
+
+                <button class="btn btn-primary" type="submit" id="btn-save-profile">Lưu Hồ sơ Trạm Y tế</button>
+              </form>
+
+              <!-- AI Provider Settings -->
+              <form class="panel-card" id="settings-form">
+                <h2 class="panel-title">Cấu hình Nền tảng AI</h2>
+                <p class="panel-subtitle">Mặc định dùng <strong>Google Gemini</strong> (xử lý rất mạnh tiếng Việt, PDF bản scan, ảnh, audio &amp; video), có thể đổi sang OpenAI hoặc máy chủ tương thích (Ollama) bất cứ lúc nào.</p>
+
+                <div class="field-group">
+                  <label class="field-label" for="set-provider">Nhà cung cấp AI đang dùng</label>
+                  <select class="select" id="set-provider">
+                    <option value="gemini">Google Gemini (Khuyên dùng — Đa phương tiện PDF/Ảnh/Video)</option>
+                    <option value="openai">OpenAI / Máy chủ tương thích (ChatGPT, Ollama)</option>
+                  </select>
+                </div>
+
+                <!-- Gemini Fields -->
+                <div id="provider-gemini-box">
+                  <div class="field-group">
+                    <label class="field-label" for="set-gemini-key">Google Gemini API Key</label>
+                    <input class="input" id="set-gemini-key" type="password" autocomplete="off" placeholder="Dán khóa AIza... (để trống nếu giữ nguyên khóa đã lưu)" />
+                    <div class="field-hint" id="gemini-key-status">Chưa cấu hình. Lấy miễn phí tại aistudio.google.com</div>
+                  </div>
+                  <div class="form-two-col">
+                    <div class="field-group">
+                      <label class="field-label" for="set-gemini-model">Mô hình Gemini</label>
+                      <select class="select" id="set-gemini-model">
+                        <option value="gemini-2.5-flash">gemini-2.5-flash (Nhanh, chính xác, tiết kiệm)</option>
+                        <option value="gemini-2.5-pro">gemini-2.5-pro (Suy luận chuyên sâu)</option>
+                        <option value="gemini-2.0-flash">gemini-2.0-flash (Ổn định)</option>
+                      </select>
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" for="set-gemini-embed">Mô hình Vector (Embedding)</label>
+                      <input class="input" id="set-gemini-embed" type="text" value="gemini-embedding-001" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- OpenAI Fields -->
+                <div id="provider-openai-box" class="hidden">
+                  <div class="field-group">
+                    <label class="field-label" for="set-openai-key">OpenAI API Key</label>
+                    <input class="input" id="set-openai-key" type="password" autocomplete="off" placeholder="Dán khóa sk-... (hoặc để trống nếu dùng Ollama cục bộ)" />
+                    <div class="field-hint" id="openai-key-status">Chưa cấu hình</div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="set-openai-base">API Base URL</label>
+                    <input class="input" id="set-openai-base" type="text" placeholder="https://api.openai.com/v1 hoặc http://localhost:11434/v1" />
+                  </div>
+                  <div class="form-two-col">
+                    <div class="field-group">
+                      <label class="field-label" for="set-openai-model">Mô hình Chat</label>
+                      <input class="input" id="set-openai-model" type="text" placeholder="gpt-4o-mini" />
+                    </div>
+                    <div class="field-group">
+                      <label class="field-label" for="set-openai-embed">Mô hình Vector</label>
+                      <input class="input" id="set-openai-embed" type="text" placeholder="text-embedding-3-small" />
+                    </div>
+                  </div>
+                </div>
+
+                <div class="form-two-col" style="border-top: 1px solid var(--border-subtle); padding-top: 14px; margin-top: 6px;">
+                  <div class="field-group">
+                    <label class="field-label" for="set-top-k">Số đoạn tri thức tối đa mỗi câu hỏi</label>
+                    <input class="input" id="set-top-k" type="number" min="2" max="12" value="6" />
+                    <div class="field-hint">Khuyên dùng 5–6 để nhanh &amp; tiết kiệm token.</div>
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="set-chunk-size">Độ dài mỗi đoạn tri thức (ký tự)</label>
+                    <input class="input" id="set-chunk-size" type="number" min="400" max="2000" value="900" />
+                    <div class="field-hint">Áp dụng cho tài liệu tải lên mới.</div>
+                  </div>
+                </div>
+
+                <div class="header-actions" style="margin-top: 8px;">
+                  <button class="btn btn-primary" type="submit" id="btn-save-settings">Lưu cấu hình AI</button>
+                  <button class="btn btn-secondary" type="button" id="btn-test-ai">Kiểm tra kết nối</button>
+                </div>
+                <div id="test-ai-result" style="margin-top: 10px; font-size: 13px;"></div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Inspect Learned Chunks -->
+  <div class="modal-backdrop" id="chunks-modal" role="dialog" aria-modal="true" aria-labelledby="chunks-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <strong id="chunks-modal-title" style="font-size: 15.5px;">Chi tiết tri thức đã học</strong>
+          <div id="chunks-modal-sub" style="font-size: 12.5px; color: var(--text-muted);"></div>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="btn-close-modal" type="button">Đóng</button>
+      </div>
+      <div class="modal-body" id="chunks-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast notifications -->
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
