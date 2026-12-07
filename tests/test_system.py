@@ -578,4 +578,29 @@ def test_broad_analytical_retrieval_covers_multiple_documents(temp_db: Database)
     assert "Ke_hoach_chong_dich.txt" in doc_names
 
 
+def test_streaming_upload_emits_live_progress(tmp_path: Path, monkeypatch):
+    import json
+
+    test_db = Database(tmp_path / "stream_test.db")
+    monkeypatch.setattr(main_module, "db", test_db)
+    client = TestClient(main_module.app)
+
+    resp = client.post(
+        "/api/documents/upload-stream",
+        files={"file": ("Danh_sach_thuoc.xlsx", _make_sample_xlsx_bytes(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        data={"category": "Báo cáo & Số liệu"},
+    )
+    assert resp.status_code == 200
+    events = [json.loads(line) for line in resp.text.splitlines() if line.strip()]
+    stages = [e.get("stage") for e in events if e.get("type") == "progress"]
+    assert "received" in stages
+    assert "converting" in stages
+    assert "embedding" in stages
+    assert "done" in stages
+    results = [e for e in events if e.get("type") == "result"]
+    assert len(results) == 1
+    assert results[0]["result"]["document"]["filename"] == "Danh_sach_thuoc.xlsx"
+
+
+
 

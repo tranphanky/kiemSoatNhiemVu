@@ -332,6 +332,24 @@
                 </div>
                 <div id="upload-progress-text" style="font-size: 13px; font-weight: 600; color: var(--brand-700);"></div>
               </div>
+
+              <!-- Live Per-File Upload Queue & Progress Tracker -->
+              <div id="upload-queue-panel" class="upload-queue-panel hidden" aria-live="polite">
+                <div class="upload-queue-head">
+                  <div class="upload-queue-top">
+                    <div class="upload-queue-summary" id="uq-summary">Đang chuẩn bị hàng đợi...</div>
+                    <div class="header-actions">
+                      <button class="btn btn-danger-ghost btn-sm" id="btn-cancel-upload" type="button">Dừng hàng đợi</button>
+                      <button class="btn btn-secondary btn-sm hidden" id="btn-close-upload-queue" type="button">Đóng bảng tiến độ</button>
+                    </div>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill" id="uq-overall-bar" style="width: 0%;"></div>
+                  </div>
+                  <div class="upload-queue-counts" id="uq-counts"></div>
+                </div>
+                <div class="upload-queue-list" id="uq-list"></div>
+              </div>
             </div>
 
             <!-- Instant Search Test -->

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
+import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -212,6 +215,112 @@ async def upload_documents(
         "documents": db.list_documents(),
         "stats": db.get_kb_stats(),
     }
+
+
+@app.post("/api/documents/upload-stream")
+async def upload_document_stream(
+    file: UploadFile = File(...),
+    category: str = Form(default="Tài liệu chung"),
+    force: bool = Form(default=False),
+):
+    """Stream real-time NDJSON progress events + heartbeats while converting & indexing a single file."""
+    filename = file.filename or "untitled.txt"
+    content = await file.read()
+
+    async def event_generator():
+        t0 = time.perf_counter()
+        if not content:
+            yield json.dumps(
+                {"type": "error", "filename": filename, "error": "Tệp trống (0 byte)."},
+                ensure_ascii=False,
+            ) + "\n"
+            return
+
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        last_stage_msg = "Đang xử lý tệp..."
+        last_percent = 10
+
+        async def _progress(stage: str, percent: int, message: str) -> None:
+            nonlocal last_stage_msg, last_percent
+            last_stage_msg = message
+            last_percent = percent
+            await queue.put(
+                {
+                    "type": "progress",
+                    "filename": filename,
+                    "stage": stage,
+                    "percent": percent,
+                    "message": message,
+                    "elapsed_s": round(time.perf_counter() - t0, 1),
+                }
+            )
+
+        async def _worker() -> None:
+            try:
+                res = await ingest_uploaded_file(
+                    db=db,
+                    filename=filename,
+                    file_bytes=content,
+                    category=category,
+                    force=force,
+                    on_progress=_progress,
+                )
+                await queue.put(
+                    {
+                        "type": "result",
+                        "filename": filename,
+                        "result": res,
+                        "stats": db.get_kb_stats(),
+                        "elapsed_s": round(time.perf_counter() - t0, 1),
+                    }
+                )
+            except Exception as exc:
+                await queue.put(
+                    {
+                        "type": "error",
+                        "filename": filename,
+                        "error": str(exc),
+                        "elapsed_s": round(time.perf_counter() - t0, 1),
+                    }
+                )
+            finally:
+                await queue.put({"type": "_eof"})
+
+        task = asyncio.create_task(_worker())
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=2.5)
+                except asyncio.TimeoutError:
+                    # Live heartbeat so the user knows 100% the server is still actively processing!
+                    elapsed = round(time.perf_counter() - t0, 1)
+                    yield json.dumps(
+                        {
+                            "type": "heartbeat",
+                            "filename": filename,
+                            "percent": min(94, last_percent + 1),
+                            "message": f"{last_stage_msg} (đang chạy {elapsed:.0f}s...)",
+                            "elapsed_s": elapsed,
+                        },
+                        ensure_ascii=False,
+                    ) + "\n"
+                    continue
+
+                if event.get("type") == "_eof":
+                    break
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="application/x-ndjson",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.post("/api/documents/load-samples")

@@ -715,49 +715,267 @@
     }
   }
 
+  let uploadAbortController = null;
+  let uploadCancelRequested = false;
+
+  function formatDurationMMSS(totalSeconds) {
+    const s = Math.max(0, Math.floor(totalSeconds || 0));
+    const mm = String(Math.floor(s / 60)).padStart(2, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return `${mm}:${ss}`;
+  }
+
+  function renderUploadQueue(queueItems, startMs, isRunning) {
+    const total = queueItems.length;
+    const okCount = queueItems.filter((x) => x.status === "done").length;
+    const dupCount = queueItems.filter((x) => x.status === "duplicate").length;
+    const errCount = queueItems.filter((x) => x.status === "error").length;
+    const finished = okCount + dupCount + errCount;
+    const activeItem = queueItems.find((x) => x.status === "running");
+
+    const overallPct = total > 0
+      ? Math.min(
+          100,
+          Math.round(((finished + (activeItem ? (activeItem.percent || 10) / 100 : 0)) / total) * 100)
+        )
+      : 0;
+
+    const elapsedSec = (Date.now() - startMs) / 1000;
+    const summaryEl = $("uq-summary");
+    if (isRunning) {
+      const idx = activeItem ? queueItems.indexOf(activeItem) + 1 : Math.min(total, finished + 1);
+      summaryEl.textContent = `Đang xử lý tệp ${idx} / ${total} (${overallPct}%) • Đã chạy ${formatDurationMMSS(elapsedSec)}`;
+    } else if (uploadCancelRequested) {
+      summaryEl.textContent = `Đã dừng hàng đợi tại ${finished} / ${total} tệp (thời gian ${formatDurationMMSS(elapsedSec)})`;
+    } else {
+      summaryEl.textContent = `Hoàn tất xử lý ${total} tệp trong ${formatDurationMMSS(elapsedSec)}`;
+    }
+
+    const barEl = $("uq-overall-bar");
+    barEl.style.width = `${isRunning ? Math.max(2, overallPct) : 100}%`;
+    barEl.className = "progress-fill" + (!isRunning ? (errCount > 0 ? " has-error" : " done") : "");
+
+    $("uq-counts").innerHTML = `
+      <span>Tổng: <strong>${total}</strong></span>
+      <span style="color: var(--green-text);">Thành công: <strong>${okCount}</strong></span>
+      ${dupCount ? `<span>Đã có sẵn: <strong>${dupCount}</strong></span>` : ""}
+      ${errCount ? `<span style="color: var(--danger-text);">Lỗi: <strong>${errCount}</strong></span>` : ""}
+      <span>Còn chờ: <strong>${Math.max(0, total - finished - (activeItem ? 1 : 0))}</strong></span>`;
+
+    const listEl = $("uq-list");
+    listEl.innerHTML = queueItems
+      .map((item, idx) => {
+        let iconHtml = `<span style="color: var(--text-muted); font-size: 12px;">${idx + 1}</span>`;
+        if (item.status === "running") {
+          iconHtml = `<span class="uq-spinner" aria-hidden="true"></span>`;
+        } else if (item.status === "done") {
+          iconHtml = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" fill="#059669"/><path d="M7.5 12.4l2.9 2.9 6.1-6.2" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+        } else if (item.status === "duplicate") {
+          iconHtml = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" fill="#64748b"/><path d="M12 8v5M12 16h.01" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+        } else if (item.status === "error") {
+          iconHtml = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" fill="#dc2626"/><path d="M15 9l-6 6M9 9l6 6" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+        } else if (item.status === "cancelled") {
+          iconHtml = `<span style="color: var(--text-muted);">—</span>`;
+        }
+
+        const timeLabel =
+          item.status === "running"
+            ? `${Math.floor((Date.now() - item.startedAt) / 1000)}s`
+            : item.elapsedText || formatBytes(item.file.size);
+
+        const miniBar =
+          item.status === "running"
+            ? `<div class="uq-mini-bar"><div class="uq-mini-fill" style="width: ${Math.max(8, item.percent || 10)}%;"></div></div>`
+            : "";
+
+        return `
+          <div class="uq-row ${item.status}" id="uq-row-${idx}">
+            <span class="uq-icon">${iconHtml}</span>
+            <div class="uq-body">
+              <div class="uq-name-line">
+                <span class="uq-name" title="${escapeHtml(item.file.name)}">${escapeHtml(item.file.name)}</span>
+                <span class="uq-time">${escapeHtml(timeLabel)}</span>
+              </div>
+              <div class="uq-msg">${escapeHtml(item.message)}</div>
+              ${miniBar}
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    if (activeItem) {
+      const activeIdx = queueItems.indexOf(activeItem);
+      const rowEl = document.getElementById(`uq-row-${activeIdx}`);
+      if (rowEl && listEl.scrollHeight > listEl.clientHeight) {
+        rowEl.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+
+  async function uploadSingleFileStreaming(item, category, onUpdate) {
+    const formData = new FormData();
+    formData.append("file", item.file);
+    formData.append("category", category);
+
+    uploadAbortController = new AbortController();
+    const resp = await fetch("/api/documents/upload-stream", {
+      method: "POST",
+      body: formData,
+      signal: uploadAbortController.signal,
+    });
+
+    if (!resp.ok || !resp.body) {
+      const errJson = await resp.json().catch(() => ({}));
+      throw new Error(errJson.detail || `Lỗi máy chủ (${resp.status})`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+    let finalResult = null;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let evt = null;
+        try {
+          evt = JSON.parse(trimmed);
+        } catch {
+          continue;
+        }
+        if (evt.type === "progress" || evt.type === "heartbeat") {
+          item.percent = evt.percent ?? item.percent;
+          item.message = evt.message || item.message;
+          onUpdate();
+        } else if (evt.type === "result") {
+          finalResult = evt;
+        } else if (evt.type === "error") {
+          throw new Error(evt.error || "Không thể xử lý tệp này.");
+        }
+      }
+    }
+
+    return finalResult;
+  }
+
   async function handleFileUpload(fileList) {
     if (!fileList || !fileList.length || state.isUploading) return;
     state.isUploading = true;
-    const progressEl = $("upload-progress-text");
-    progressEl.textContent = `Đang chuyển đổi ${fileList.length} tệp sang chuẩn Markdown (.md) bằng Marker & lập chỉ mục...`;
+    uploadCancelRequested = false;
 
-    const formData = new FormData();
-    for (const file of fileList) {
-      formData.append("files", file);
-    }
-    formData.append("category", $("upload-category").value);
+    const filesArray = Array.from(fileList);
+    const category = $("upload-category").value;
+    const startMs = Date.now();
+
+    const queueItems = filesArray.map((file) => ({
+      file,
+      status: "pending",
+      percent: 0,
+      message: `Đang chờ đến lượt (${formatBytes(file.size)})...`,
+      startedAt: 0,
+      elapsedText: "",
+    }));
+
+    $("upload-progress-text").textContent = "";
+    $("upload-queue-panel").classList.remove("hidden");
+    $("btn-cancel-upload").classList.remove("hidden");
+    $("btn-cancel-upload").disabled = false;
+    $("btn-close-upload-queue").classList.add("hidden");
+
+    const tickRender = () => renderUploadQueue(queueItems, startMs, true);
+    tickRender();
+
+    // Tick every 1 second so user always sees the live clock running
+    const timerId = setInterval(tickRender, 1000);
 
     try {
-      const data = await api("/api/documents/upload", {
-        method: "POST",
-        body: formData,
-      });
-      state.documents = data.documents || [];
-      state.stats = data.stats || state.stats;
-      renderDocumentsTable();
-      renderGlobalStatus();
-      renderChatStream();
+      for (const item of queueItems) {
+        if (uploadCancelRequested) {
+          item.status = "cancelled";
+          item.message = "Đã bỏ qua theo yêu cầu dừng.";
+          continue;
+        }
 
-      const okCount = (data.results || []).filter((r) => !r.duplicate).length;
-      const dupCount = (data.results || []).filter((r) => r.duplicate).length;
-      const errList = data.errors || [];
+        item.status = "running";
+        item.percent = 5;
+        item.startedAt = Date.now();
+        item.message = "Đang tải tệp lên máy chủ...";
+        tickRender();
 
+        try {
+          const evt = await uploadSingleFileStreaming(item, category, tickRender);
+          const sec = ((Date.now() - item.startedAt) / 1000).toFixed(1);
+          item.elapsedText = `${sec}s`;
+
+          if (evt && evt.result && evt.result.duplicate) {
+            item.status = "duplicate";
+            item.percent = 100;
+            item.message = "Đã học trước đó — bỏ qua trùng lặp.";
+          } else if (evt && evt.result && evt.result.document) {
+            const doc = evt.result.document;
+            item.status = "done";
+            item.percent = 100;
+            item.message = `Hoàn tất • ${doc.chunk_count} đoạn tri thức • ${doc.extraction_method || "Markdown (.md)"}`;
+            // Refresh live document list & stats immediately after each completed file!
+            state.documents = [doc, ...state.documents.filter((d) => d.id !== doc.id)];
+            if (evt.stats) state.stats = evt.stats;
+            renderDocumentsTable();
+            renderGlobalStatus();
+          } else {
+            item.status = "done";
+            item.percent = 100;
+            item.message = "Đã xử lý xong.";
+          }
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            item.status = "cancelled";
+            item.message = "Đã dừng xử lý tệp này.";
+            uploadCancelRequested = true;
+          } else {
+            const sec = ((Date.now() - item.startedAt) / 1000).toFixed(1);
+            item.elapsedText = `${sec}s`;
+            item.status = "error";
+            item.message = `Lỗi: ${err.message || err}`;
+          }
+        }
+        tickRender();
+      }
+
+      // Final full sync with backend DB
+      try {
+        const latest = await api("/api/documents");
+        state.documents = latest.documents || state.documents;
+        state.stats = latest.stats || state.stats;
+        renderDocumentsTable();
+        renderGlobalStatus();
+        renderChatStream();
+      } catch {
+        // Ignore transient sync error
+      }
+
+      const okCount = queueItems.filter((x) => x.status === "done").length;
+      const errCount = queueItems.filter((x) => x.status === "error").length;
       if (okCount > 0) {
-        showToast(`Đã học thành công ${okCount} tài liệu vào Kho Kiến thức!`, "success");
+        showToast(`Đã học thành công ${okCount}/${queueItems.length} tài liệu!`, "success");
       }
-      if (dupCount > 0) {
-        showToast(`${dupCount} tệp đã được học trước đó (tự động bỏ qua).`);
+      if (errCount > 0) {
+        showToast(`Có ${errCount} tệp gặp lỗi (xem chi tiết ngay trong bảng tiến độ).`, "error");
       }
-      for (const e of errList) {
-        showToast(`Lỗi '${e.filename}': ${e.error}`, "error");
-      }
-      progressEl.textContent = "";
-    } catch (err) {
-      showToast(err.message, "error");
-      progressEl.textContent = "";
     } finally {
+      clearInterval(timerId);
+      uploadAbortController = null;
       state.isUploading = false;
       $("file-input").value = "";
+      $("btn-cancel-upload").classList.add("hidden");
+      $("btn-close-upload-queue").classList.remove("hidden");
+      renderUploadQueue(queueItems, startMs, false);
     }
   }
 
@@ -1397,6 +1615,18 @@
     });
 
     $("kb-search-form").addEventListener("submit", handleKbSearch);
+
+    $("btn-cancel-upload").addEventListener("click", () => {
+      uploadCancelRequested = true;
+      $("btn-cancel-upload").disabled = true;
+      if (uploadAbortController) {
+        uploadAbortController.abort();
+      }
+      showToast("Đã gửi yêu cầu dừng hàng đợi. Các tệp đã xong vẫn được lưu an toàn.", "info");
+    });
+    $("btn-close-upload-queue").addEventListener("click", () => {
+      $("upload-queue-panel").classList.add("hidden");
+    });
 
     // Modal close
     $("btn-close-modal").addEventListener("click", () => $("chunks-modal").classList.remove("open"));

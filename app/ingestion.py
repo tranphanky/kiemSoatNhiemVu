@@ -284,12 +284,26 @@ async def _generate_summary_and_topics(
     return summary, topics
 
 
+async def _emit_progress(
+    callback: Any | None,
+    stage: str,
+    percent: int,
+    message: str,
+) -> None:
+    if callback is None:
+        return
+    res = callback(stage, percent, message)
+    if res is not None and hasattr(res, "__await__"):
+        await res
+
+
 async def _build_indexed_chunk_records(
     *,
     filename: str,
     markdown_text: str,
     settings: dict[str, str],
     ai: AIProvider,
+    on_progress: Any | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     chunk_size = int(settings.get("chunk_size", "1100") or 1100)
     chunk_overlap = int(settings.get("chunk_overlap", "180") or 180)
@@ -300,6 +314,13 @@ async def _build_indexed_chunk_records(
     )
     if not raw_chunks:
         raise ValueError("Không trích xuất được nội dung tri thức nào từ tệp Markdown này.")
+
+    await _emit_progress(
+        on_progress,
+        "embedding",
+        70,
+        f"Đang tạo vector ngữ nghĩa cho {len(raw_chunks)} đoạn tri thức...",
+    )
 
     texts_to_embed = [
         f"{filename} | {c['location']} | {c['section_title']}\n{c['content']}"
@@ -331,6 +352,7 @@ async def ingest_uploaded_file(
     file_bytes: bytes,
     category: str = "Tài liệu chung",
     force: bool = False,
+    on_progress: Any | None = None,
 ) -> dict[str, Any]:
     """
     Learn a document ONCE using the Markdown-First pipeline:
@@ -338,6 +360,8 @@ async def ingest_uploaded_file(
     2. Save .md persistently to data/markdown/ and SQLite
     3. Structure-preserving table-safe chunking -> Embed -> Index into SQLite + FTS5
     """
+    await _emit_progress(on_progress, "received", 8, "Kiểm tra định dạng & chống trùng lặp...")
+
     file_kind = detect_file_kind(filename)
     if file_kind == "unknown":
         raise ValueError(
@@ -349,6 +373,7 @@ async def ingest_uploaded_file(
     if not force:
         existing = db.find_document_by_hash(content_hash)
         if existing:
+            await _emit_progress(on_progress, "duplicate", 100, "Tệp đã có sẵn trong Kho Kiến thức (bỏ qua).")
             return {
                 "duplicate": True,
                 "document": existing,
@@ -373,6 +398,17 @@ async def ingest_uploaded_file(
     mime_type = MIME_BY_EXT.get(Path(filename).suffix.lower(), "application/octet-stream")
 
     try:
+        kind_hint = {
+            "pdf": "Đang chuyển PDF → Markdown (.md) (Marker / Gemini OCR)...",
+            "excel": "Đang giải ô gộp Excel → Markdown (.md)...",
+            "word": "Đang chuyển Word → Markdown (.md) (bảo toàn bảng & hộp chữ)...",
+            "ppt": "Đang chuyển PowerPoint → Markdown (.md)...",
+            "image": "Đang OCR hình ảnh → Markdown (.md)...",
+            "audio": "Đang bóc băng âm thanh → Markdown (.md)...",
+            "video": "Đang phân tích video → Markdown (.md)...",
+        }.get(file_kind, "Đang chuyển đổi tài liệu → Markdown (.md)...")
+        await _emit_progress(on_progress, "converting", 25, kind_hint)
+
         # Stage 1: Convert source file to canonical Markdown (.md)
         markdown_text, method = await convert_file_to_markdown(
             file_path=stored_path,
@@ -389,14 +425,28 @@ async def ingest_uploaded_file(
         md_file_path = MARKDOWN_DIR / f"{content_hash[:12]}_{safe_stem}.md"
         md_file_path.write_text(markdown_text, encoding="utf-8")
 
+        await _emit_progress(
+            on_progress,
+            "chunking",
+            58,
+            f"Đã tạo Markdown ({len(markdown_text):,} ký tự) • Đang chia đoạn bảo toàn bảng...",
+        )
+
         # Stage 2: Markdown-aware table-safe chunking + embedding + FTS5 indexing
         chunk_records, emb_model = await _build_indexed_chunk_records(
             filename=filename,
             markdown_text=markdown_text,
             settings=settings,
             ai=ai,
+            on_progress=on_progress,
         )
 
+        await _emit_progress(
+            on_progress,
+            "indexing",
+            86,
+            f"Đang lưu {len(chunk_records)} đoạn vào chỉ mục SQLite/FTS5 & tóm tắt...",
+        )
         db.insert_chunks(doc_id, filename, chunk_records)
 
         summary, key_topics = await _generate_summary_and_topics(filename, markdown_text, ai)
@@ -415,6 +465,12 @@ async def ingest_uploaded_file(
         )
 
         doc = db.get_document(doc_id)
+        await _emit_progress(
+            on_progress,
+            "done",
+            100,
+            f"Hoàn tất • {len(chunk_records)} đoạn tri thức ({method})",
+        )
         return {
             "duplicate": False,
             "document": doc,
