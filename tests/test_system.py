@@ -501,3 +501,81 @@ def test_document_markdown_view_edit_download_and_reindex(tmp_path: Path, monkey
     assert any("98.5%" in ch["content"] for ch in search_res.json()["chunks"])
 
 
+def test_realtime_date_question_and_system_fact_green(tmp_path: Path, monkeypatch):
+    from datetime import datetime
+    from app.verification import enforce_verification_guardrails
+
+    test_db = Database(tmp_path / "rt_test.db")
+    monkeypatch.setattr(main_module, "db", test_db)
+    client = TestClient(main_module.app)
+
+    # Even with EMPTY knowledge base and NO API key, "Nay là ngày bao nhiêu?" returns accurate date + Green Tick!
+    chat_res = client.post("/api/chat", json={"question": "Nay là ngày bao nhiêu?"})
+    assert chat_res.status_code == 200
+    msg = chat_res.json()["assistant_message"]
+    today_str = datetime.now().strftime("%d/%m/%Y")
+    assert today_str in msg["content"]
+    assert msg["verification"] == "green"
+
+    # Guardrail allows Green Tick for system_fact (date/time/catalog), while forcing Yellow for hybrid_ai
+    sys_green = enforce_verification_guardrails(
+        {
+            "answer": f"Hôm nay là ngày {today_str}.",
+            "verification": "green",
+            "answer_source": "system_fact",
+            "confidence_percent": 100,
+            "verification_reason": "Từ đồng hồ thời gian thực.",
+            "citations": [],
+            "missing_info": "",
+        },
+        [],
+        top_score=0.0,
+    )
+    assert sys_green["verification"] == "green"
+
+    hybrid_yellow = enforce_verification_guardrails(
+        {
+            "answer": "Phân tích kết hợp kiến thức y tế mở rộng...",
+            "verification": "green",
+            "answer_source": "hybrid_ai",
+            "confidence_percent": 96,
+            "verification_reason": "Kết hợp AI.",
+            "citations": [],
+            "missing_info": "",
+        },
+        [],
+        top_score=0.0,
+    )
+    assert hybrid_yellow["verification"] == "yellow"
+
+
+def test_broad_analytical_retrieval_covers_multiple_documents(temp_db: Database):
+    asyncio.run(
+        ingest_uploaded_file(
+            db=temp_db,
+            filename="Bao_cao_tiem_chung.txt",
+            file_bytes="Kết quả tiêm chủng tháng 11 đạt 94% trên tổng số 150 trẻ.".encode("utf-8"),
+        )
+    )
+    asyncio.run(
+        ingest_uploaded_file(
+            db=temp_db,
+            filename="Ke_hoach_chong_dich.txt",
+            file_bytes="Chiến dịch diệt lăng quăng triển khai vào Chủ nhật hàng tuần tại 6 thôn.".encode("utf-8"),
+        )
+    )
+
+    # Broad overview query with NO specific keywords like "tiêm chủng" or "lăng quăng" must still retrieve across BOTH docs!
+    res = asyncio.run(
+        hybrid_search(
+            db=temp_db,
+            query="Hãy phân tích tổng quan và rà soát toàn bộ các tài liệu hiện có của tôi",
+            top_k=6,
+        )
+    )
+    doc_names = {ch["document_name"] for ch in res["chunks"]}
+    assert "Bao_cao_tiem_chung.txt" in doc_names
+    assert "Ke_hoach_chong_dich.txt" in doc_names
+
+
+

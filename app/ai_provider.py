@@ -501,24 +501,46 @@ class AIProvider:
         chain = self.get_gemini_chain(task)
         self.last_fallback_events = []
         errors: list[str] = []
+        tried: set[str] = set()
 
-        for model in chain:
+        async def _try_models(candidates: list[str]) -> str | None:
+            for model in candidates:
+                clean = model.strip().removeprefix("models/")
+                if not clean or clean in tried:
+                    continue
+                tried.add(clean)
+                try:
+                    text = await self._gemini_chat_single(
+                        model=clean,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        history=history,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        json_mode=json_mode,
+                    )
+                    self._record_usage(clean, task)
+                    return text
+                except _FallbackableModelError as exc:
+                    self.last_fallback_events.append(f"{clean} ({exc.status_code})")
+                    errors.append(str(exc))
+                    continue
+            return None
+
+        first_try = await _try_models(chain)
+        if first_try is not None:
+            return first_try
+
+        # Self-healing: auto-discover real active model IDs from the user's API key and retry once
+        if self.is_auto_route_enabled:
             try:
-                text = await self._gemini_chat_single(
-                    model=model,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    history=history,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    json_mode=json_mode,
-                )
-                self._record_usage(model, task)
-                return text
-            except _FallbackableModelError as exc:
-                self.last_fallback_events.append(f"{model} ({exc.status_code})")
-                errors.append(str(exc))
-                continue
+                await self.discover_gemini_models(apply_recommended=True)
+                refreshed_chain = self.get_gemini_chain(task)
+                second_try = await _try_models(refreshed_chain)
+                if second_try is not None:
+                    return second_try
+            except Exception:
+                pass
 
         raise AIProviderError(
             "Tất cả các model trong chuỗi dự phòng đều tạm thời không phản hồi hoặc đã chạm hạn mức: "

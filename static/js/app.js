@@ -241,6 +241,10 @@
       dot.className = "status-dot local";
       label.textContent = "Tra cứu cục bộ (Chưa có API Key)";
     }
+    const warnBar = $("chat-ai-warning-bar");
+    if (warnBar) {
+      warnBar.classList.toggle("hidden", Boolean(set.ai_ready));
+    }
     $("ai-status-meta").textContent = `${formatNumber(stats.doc_count)} tài liệu • ${formatNumber(stats.total_chunks)} đoạn tri thức`;
   }
 
@@ -320,17 +324,17 @@
         <div class="chat-welcome">
           <h2 class="welcome-title">Xin chào cán bộ ${escapeHtml(state.stationProfile.station_name || "Trạm Y tế")}</h2>
           <p class="welcome-desc">
-            Siêu Trợ Lý tra cứu trực tiếp trên <strong>Kho Kiến thức đã học</strong> (không đọc lại toàn bộ tệp gốc), tốc độ phản hồi nhanh và tự động gắn dấu xác thực độ chính xác cho từng câu trả lời.
+            Siêu Trợ Lý AI kết hợp <strong>trí tuệ phân tích chuyên sâu của AI</strong> + <strong>thời gian thực</strong> + <strong>Kho Kiến thức Trạm Y tế đã học</strong> (không đọc lại toàn bộ tệp gốc), tự động phân biệt rõ độ xác thực bằng Tích Xanh &amp; Tích Vàng.
           </p>
 
           <div class="legend-strip">
             <div class="legend-item green">
               ${ICON_GREEN_TICK}
-              <span><strong>Tích Xanh (100%):</strong> Chính xác tuyệt đối, đối chiếu trực tiếp từ tài liệu Trạm đã học</span>
+              <span><strong>Tích Xanh (100%):</strong> Chính xác tuyệt đối từ tài liệu Trạm đã học hoặc dữ liệu hệ thống thời gian thực</span>
             </div>
             <div class="legend-item yellow">
               ${ICON_YELLOW_TICK}
-              <span><strong>Tích Vàng (Cần kiểm tra):</strong> Độ tin cậy cao nhưng có suy luận / kiến thức bổ sung ngoài tài liệu</span>
+              <span><strong>Tích Vàng (Phân tích AI):</strong> Độ tin cậy cao — kết hợp suy luận, phân tích hoặc kiến thức mở rộng của AI</span>
             </div>
           </div>
 
@@ -338,7 +342,7 @@
             !hasDocs
               ? `<div style="margin-bottom: 18px; padding: 12px 14px; border-radius: 10px; background: var(--brand-50); border: 1px solid var(--brand-100); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
                   <div style="font-size: 13px; color: var(--brand-700);">
-                    <strong>Kho Kiến thức đang trống.</strong> Bạn có thể tải tài liệu của Trạm hoặc nạp nhanh 3 tài liệu mẫu để trải nghiệm ngay cơ chế Tích Xanh / Tích Vàng.
+                    <strong>Kho Kiến thức đang trống.</strong> Bạn vẫn có thể hỏi AI mọi vấn đề ngay lập tức, hoặc tải tài liệu của Trạm / nạp 3 tài liệu mẫu để AI phân tích sát thực tế Trạm.
                   </div>
                   <div style="display: flex; gap: 8px;">
                     <button class="btn btn-primary btn-sm" id="welcome-load-samples" type="button">Nạp 3 tài liệu mẫu</button>
@@ -349,21 +353,21 @@
           }
 
           <div class="quick-prompts">
+            <button class="prompt-chip" type="button" data-q="Hôm nay là ngày bao nhiêu, thứ mấy? Dựa trên các tài liệu đã học của Trạm, sắp tới tôi cần chú ý lịch tiêm hay hạn nộp báo cáo nào không?">
+              <small>Thời gian thực + Rà soát việc cần làm</small>
+              Hôm nay ngày bao nhiêu và sắp tới có lịch tiêm / hạn báo cáo nào không?
+            </button>
+            <button class="prompt-chip" type="button" data-q="Hãy phân tích tổng quan toàn bộ tài liệu hiện có trong Kho Kiến thức của Trạm Y tế và tóm tắt các điểm quan trọng nhất.">
+              <small>Phân tích tổng thể bằng AI</small>
+              Phân tích tổng quan toàn bộ tài liệu đã nạp vào Kho Kiến thức Trạm
+            </button>
             <button class="prompt-chip" type="button" data-q="Lịch tiêm chủng mở rộng hàng tháng tại Trạm Y tế là ngày nào và quy trình 4 bước gồm những gì?">
               <small>Tra cứu Tiêm chủng (Tích Xanh)</small>
               Lịch tiêm chủng mở rộng hàng tháng và quy trình 4 bước một chiều?
             </button>
-            <button class="prompt-chip" type="button" data-q="Hộp cấp cứu phản vệ tại bàn tiêm bắt buộc có những thuốc gì theo Thông tư 51?">
-              <small>An toàn tiêm chủng</small>
-              Hộp cấp cứu phản vệ tại bàn tiêm bắt buộc gồm những gì?
-            </button>
-            <button class="prompt-chip" type="button" data-q="Khi phát hiện ổ dịch sốt xuất huyết thì Trạm Y tế phải báo cáo và xử lý trong bao nhiêu giờ?">
-              <small>Phòng chống dịch bệnh</small>
-              Thời hạn báo cáo và xử lý ổ dịch sốt xuất huyết tại xã?
-            </button>
-            <button class="prompt-chip" type="button" data-q="Mốc thời gian nộp các báo cáo định kỳ tuần, tháng, quý về Trung tâm Y tế huyện?">
-              <small>Hành chính &amp; Báo cáo</small>
-              Mốc thời gian nộp báo cáo định kỳ tuần, tháng, quý?
+            <button class="prompt-chip" type="button" data-q="Phân tích nguy cơ dịch sốt xuất huyết và đề xuất kế hoạch hành động thực tế cho Trạm Y tế trong tuần này.">
+              <small>Kết hợp Tài liệu Trạm + Tư vấn AI</small>
+              Phân tích phòng chống sốt xuất huyết và đề xuất kế hoạch hành động
             </button>
           </div>
         </div>`;
@@ -1430,6 +1434,14 @@
     });
 
     // Settings
+    const gotoSettingsBtn = $("btn-goto-settings-from-chat");
+    if (gotoSettingsBtn) {
+      gotoSettingsBtn.addEventListener("click", () => {
+        switchView("settings");
+        const keyInput = $("set-gemini-key");
+        if (keyInput) keyInput.focus();
+      });
+    }
     $("set-provider").addEventListener("change", toggleProviderBoxes);
     $("station-form").addEventListener("submit", handleSaveStationProfile);
     $("settings-form").addEventListener("submit", handleSaveSettings);

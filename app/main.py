@@ -426,11 +426,22 @@ async def get_settings():
 @app.put("/api/settings")
 async def update_settings(req: SettingsUpdateRequest):
     updates = {k: v for k, v in req.model_dump().items() if v is not None}
+    new_gemini_key = bool(updates.get("gemini_api_key", "").strip())
     # Preserve existing secrets if left blank during save
     for secret_key in ("gemini_api_key", "openai_api_key"):
         if secret_key in updates and updates[secret_key] == "":
             updates.pop(secret_key)
     updated = db.update_settings(updates)
+
+    # Auto-discover exact active Gemini models immediately when user saves a new API key
+    if new_gemini_key and updated.get("provider", "gemini") == "gemini":
+        try:
+            ai = AIProvider(updated, db=db)
+            await ai.discover_gemini_models(apply_recommended=True)
+            updated = db.get_settings()
+        except Exception:
+            pass
+
     return {
         "settings": _public_settings(updated),
         "daily_usage": db.get_daily_usage(),
