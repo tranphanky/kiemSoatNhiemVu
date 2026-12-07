@@ -141,6 +141,10 @@
                     <option value="Báo cáo & Số liệu">Báo cáo &amp; Số liệu</option>
                     <option value="Tài liệu chung">Tài liệu chung</option>
                   </select>
+                  <label class="vision-toggle" title="Gửi kèm đúng 1–2 trang PDF gốc hoặc ảnh nhúng trong Word/PDF cho Gemini Vision soi trực tiếp bảng biểu khó, sơ đồ, dấu đỏ (chỉ tốn 1 lượt Flash Lite)">
+                    <input type="checkbox" id="chat-visual-verify" />
+                    <span>Soi trang/ảnh gốc (Vision)</span>
+                  </label>
                 </div>
                 <button class="btn btn-primary" id="btn-send-chat" type="submit">
                   <span>Gửi câu hỏi</span>
@@ -599,6 +603,31 @@
                     <label style="display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px;">
                       <input type="checkbox" id="set-marker-use-llm" style="accent-color: var(--brand-600);" />
                       <span>Dùng thêm Gemini hỗ trợ Marker ghép bảng phức tạp</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div style="border-top: 1px solid var(--border-subtle); padding-top: 14px; margin-top: 8px; margin-bottom: 12px;">
+                  <strong style="display: block; font-size: 13.5px; margin-bottom: 8px;">Tiết kiệm Hạn mức API (0 lượt khi tải file) &amp; Thị giác Tài liệu (Visual RAG)</strong>
+                  <div class="field-group">
+                    <label class="field-label" for="set-embedding-mode">Chế độ tạo Vector chỉ mục khi tải tệp lên</label>
+                    <select class="select" id="set-embedding-mode">
+                      <option value="local">Cục bộ trên máy — 0 lượt API Gemini, tải hàng trăm tệp không đỏ hạn mức (Khuyên dùng)</option>
+                      <option value="remote">Dùng Gemini/OpenAI Embedding — tự động giãn nhịp 10 đoạn/lượt để tránh quá tải RPM</option>
+                    </select>
+                  </div>
+                  <div style="display: flex; flex-direction: column; gap: 7px;">
+                    <label style="display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px;">
+                      <input type="checkbox" id="set-extract-embedded-images" checked style="accent-color: var(--brand-600);" />
+                      <span>Tự động tách &amp; lưu hình ảnh nhúng trong tệp Word / PDF (tránh mất sơ đồ, bảng chụp)</span>
+                    </label>
+                    <label style="display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px;">
+                      <input type="checkbox" id="set-auto-visual-rag" checked style="accent-color: var(--brand-600);" />
+                      <span>Tự động bật Vision soi hình ảnh nhúng khi câu hỏi chạm tới đoạn tài liệu có hình ảnh</span>
+                    </label>
+                    <label style="display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px;">
+                      <input type="checkbox" id="set-ingestion-ai-summary" style="accent-color: var(--brand-600);" />
+                      <span>Dùng AI viết tóm tắt cho từng tệp khi tải lên (nên tắt để tiết kiệm 100% hạn mức khi tải nhiều tệp)</span>
                     </label>
                   </div>
                 </div>

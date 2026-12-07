@@ -11,6 +11,7 @@ from app.ai_provider import AIProvider
 from app.config import strip_vietnamese_accents
 from app.database import Database
 from app.retrieval import hybrid_search
+from app.visual_assets import collect_visual_evidence_for_chunks
 
 VIETNAMESE_WEEKDAYS = {
     0: "Thứ Hai",
@@ -391,8 +392,9 @@ async def answer_question(
     question: str,
     conversation_id: int | None = None,
     category_filter: str | None = None,
+    visual_verify: bool = False,
 ) -> dict[str, Any]:
-    """Run intelligent Hybrid AI + Zero-Re-Read RAG Q&A with real-time context & 2-tier verification."""
+    """Run intelligent Hybrid AI + Zero-Re-Read RAG + On-Demand Visual RAG Q&A with 2-tier verification."""
     if conversation_id is None:
         conv = db.create_conversation(question[:80])
         conversation_id = int(conv["id"])
@@ -420,16 +422,18 @@ async def answer_question(
     ai = AIProvider(settings, db=db)
     rt = format_realtime_context()
 
-    # KB-versioned Q&A cache (bypass for time-sensitive or multi-turn follow-up queries)
+    # KB-versioned Q&A cache (bypass for time-sensitive, multi-turn, or manual Visual RAG inspection)
     cache_enabled = str(settings.get("enable_qa_cache", "true")).lower() == "true"
     time_sensitive = _is_time_sensitive_query(question)
     cat_key = category_filter or "all"
     norm_q = strip_vietnamese_accents(question)
-    cache_key = hashlib.sha256(f"{cat_key}|{ai.provider}|{ai.has_api_key}|{norm_q}".encode("utf-8")).hexdigest()
+    cache_key = hashlib.sha256(
+        f"{cat_key}|{ai.provider}|{ai.has_api_key}|{visual_verify}|{norm_q}".encode("utf-8")
+    ).hexdigest()
     kb_signature = db.get_kb_signature()
 
     cached_verified = None
-    if cache_enabled and not history and not time_sensitive:
+    if cache_enabled and not history and not time_sensitive and not visual_verify:
         cached_verified = db.get_cached_qa(cache_key, kb_signature)
 
     # Step 2: Generate intelligent verified answer
@@ -457,11 +461,35 @@ async def answer_question(
                 "Hãy vẫn trả lời thật thông minh bằng Thời gian thực hệ thống, Mục lục Kho Kiến thức hoặc Trí tuệ chuyên môn AI!)"
             )
 
+        # On-Demand Visual RAG: attach ONLY 1-2 targeted original PDF pages or embedded Word/PDF images
+        auto_visual = str(settings.get("auto_visual_rag", "true")).lower() == "true"
+        visual_images = collect_visual_evidence_for_chunks(
+            db=db,
+            chunks=chunks,
+            force_visual=visual_verify,
+            auto_visual=auto_visual,
+            max_images=2,
+        )
+        visual_section = ""
+        if visual_images:
+            labels = "\n".join(f"- Ảnh {i}: {img['label']}" for i, img in enumerate(visual_images, start=1))
+            visual_section = (
+                f"\nHÌNH ẢNH / TRANG TÀI LIỆU GỐC ĐÍNH KÈM (SOI TRỰC TIẾP BẰNG VISION):\n{labels}\n"
+                "Hãy quan sát kỹ các hình ảnh/trang gốc đính kèm (bảng chụp, cột/hàng phức tạp, biểu đồ, con dấu đỏ, chữ ký, chú thích trong hình) "
+                "và đối chiếu chéo với văn bản Markdown ở trên để đảm bảo số liệu chuẩn xác 100%, không bỏ sót nội dung nằm trong ảnh!\n"
+            )
+            stats["visual_inspected"] = [img["label"] for img in visual_images]
+            stats["visual_mode"] = "manual" if visual_verify else "auto"
+        elif visual_verify:
+            stats["visual_inspected"] = []
+            stats["visual_mode"] = "manual_none"
+
         user_prompt = (
             f"THỜI GIAN THỰC HỆ THỐNG:\n{rt['summary_line']}\n\n"
             f"HỒ SƠ TRẠM Y TẾ:\n{format_station_context(profile)}\n\n"
             f"MỤC LỤC KHO KIẾN THỨC CỦA TRẠM (TỔNG QUAN KHÔNG CẦN ĐỌC LẠI TỆP GỐC):\n{kb_catalog}\n\n"
-            f"CÁC ĐOẠN TRI THỨC LIÊN QUAN NHẤT ĐÃ LỌC TỪ KHO KIẾN THỨC:\n{context_text}\n\n"
+            f"CÁC ĐOẠN TRI THỨC LIÊN QUAN NHẤT ĐÃ LỌC TỪ KHO KIẾN THỨC:\n{context_text}\n"
+            f"{visual_section}\n"
             f"CÂU HỎI / YÊU CẦU CỦA CÁN BỘ Y TẾ:\n{question}\n\n"
             "Hãy phân tích kỹ, kết hợp linh hoạt dữ liệu Trạm + thời gian thực + trí tuệ AI để trả lời thật thông minh, chính xác, hữu ích và xuất đúng JSON."
         )
@@ -474,6 +502,7 @@ async def answer_question(
                 temperature=0.2,
                 max_tokens=3584,
                 task="qa",
+                images=visual_images if visual_images else None,
             )
             strict_threshold = float(settings.get("strict_green_threshold", "0.95") or 0.95)
             verified = enforce_verification_guardrails(
@@ -483,7 +512,7 @@ async def answer_question(
             stats["model_used"] = ai.last_used_model or ai.active_model_label
             if ai.last_fallback_events:
                 stats["fallback_events"] = ai.last_fallback_events
-            if cache_enabled and not history and not time_sensitive:
+            if cache_enabled and not history and not time_sensitive and not visual_verify:
                 db.set_cached_qa(
                     cache_key=cache_key,
                     question=question,

@@ -271,6 +271,7 @@ class AIProvider:
         temperature: float = 0.1,
         max_tokens: int = 4096,
         task: str = "qa",
+        images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         if not self.has_api_key:
             raise AIProviderError("Chưa cấu hình API Key trong mục Cài đặt.")
@@ -284,6 +285,7 @@ class AIProvider:
                 max_tokens=max_tokens,
                 json_mode=True,
                 task=task,
+                images=images,
             )
             return _extract_json_object(raw)
 
@@ -296,6 +298,7 @@ class AIProvider:
                 max_tokens=max_tokens,
                 json_mode=True,
                 task=task,
+                images=images,
             )
             return _extract_json_object(raw)
 
@@ -340,11 +343,16 @@ class AIProvider:
     # ---------- Embeddings ----------
 
     async def embed_texts(self, texts: list[str]) -> tuple[list[np.ndarray], str]:
-        """Embed a batch of texts, rotating Gemini embedding models or falling back locally."""
+        """
+        Embed a batch of texts.
+        Defaults to zero-quota local embeddings ('embedding_mode=local') so bulk uploads
+        consume 0 RPM / 0 TPM / 0 RPD on Gemini Embedding API.
+        """
         if not texts:
             return [], "local-hash-384"
 
-        if self.has_api_key:
+        embedding_mode = (self.settings.get("embedding_mode") or "local").lower()
+        if embedding_mode == "remote" and self.has_api_key:
             try:
                 if self.provider == "gemini":
                     return await self._gemini_embed(texts)
@@ -497,8 +505,16 @@ class AIProvider:
         max_tokens: int,
         json_mode: bool,
         task: str,
+        images: list[dict[str, Any]] | None = None,
     ) -> str:
-        chain = self.get_gemini_chain(task)
+        chain = self.get_gemini_chain("media" if images else task)
+        if images:
+            # Visual inspection requires multimodal Gemini models (skip text-only Gemma)
+            chain = [m for m in chain if m.lower().startswith("gemini")] or [
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-2.5-flash",
+            ]
         self.last_fallback_events = []
         errors: list[str] = []
         tried: set[str] = set()
@@ -507,6 +523,8 @@ class AIProvider:
             for model in candidates:
                 clean = model.strip().removeprefix("models/")
                 if not clean or clean in tried:
+                    continue
+                if images and not clean.lower().startswith("gemini"):
                     continue
                 tried.add(clean)
                 try:
@@ -518,8 +536,9 @@ class AIProvider:
                         temperature=temperature,
                         max_tokens=max_tokens,
                         json_mode=json_mode,
+                        images=images,
                     )
-                    self._record_usage(clean, task)
+                    self._record_usage(clean, "vision_qa" if images else task)
                     return text
                 except _FallbackableModelError as exc:
                     self.last_fallback_events.append(f"{clean} ({exc.status_code})")
@@ -535,7 +554,7 @@ class AIProvider:
         if self.is_auto_route_enabled:
             try:
                 await self.discover_gemini_models(apply_recommended=True)
-                refreshed_chain = self.get_gemini_chain(task)
+                refreshed_chain = self.get_gemini_chain("media" if images else task)
                 second_try = await _try_models(refreshed_chain)
                 if second_try is not None:
                     return second_try
@@ -557,6 +576,7 @@ class AIProvider:
         temperature: float,
         max_tokens: int,
         json_mode: bool,
+        images: list[dict[str, Any]] | None = None,
     ) -> str:
         api_key = self.settings.get("gemini_api_key", "").strip()
         clean_model = model.strip().removeprefix("models/")
@@ -571,13 +591,32 @@ class AIProvider:
 
         effective_user_prompt = user_prompt
         if is_gemma and system_prompt:
-            # Gemma models on Gemini API do not always accept systemInstruction or JSON mime type
             effective_user_prompt = (
                 f"HƯỚNG DẪN HỆ THỐNG BẮT BUỘC:\n{system_prompt}\n\n"
                 f"---\n\n{user_prompt}"
             )
 
-        contents.append({"role": "user", "parts": [{"text": effective_user_prompt}]})
+        user_parts: list[dict[str, Any]] = []
+        if images and not is_gemma:
+            for img in images[:3]:
+                raw_bytes = img.get("bytes")
+                if not raw_bytes and img.get("path"):
+                    p = Path(img["path"])
+                    if p.exists():
+                        raw_bytes = p.read_bytes()
+                if raw_bytes:
+                    label = img.get("label") or "Trang / Hình ảnh gốc"
+                    user_parts.append({"text": f"[ẢNH GỐC ĐÍNH KÈM: {label}]"})
+                    user_parts.append(
+                        {
+                            "inlineData": {
+                                "mimeType": img.get("mime_type") or "image/png",
+                                "data": base64.b64encode(raw_bytes).decode("ascii"),
+                            }
+                        }
+                    )
+        user_parts.append({"text": effective_user_prompt})
+        contents.append({"role": "user", "parts": user_parts})
 
         generation_config: dict[str, Any] = {
             "temperature": temperature,
@@ -593,7 +632,7 @@ class AIProvider:
         if not is_gemma and system_prompt:
             payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
-        async with httpx.AsyncClient(timeout=90.0) as client:
+        async with httpx.AsyncClient(timeout=100.0) as client:
             resp = await client.post(url, params={"key": api_key}, json=payload)
             if resp.status_code >= 400:
                 detail = _extract_http_error(resp)
@@ -612,6 +651,7 @@ class AIProvider:
         return text
 
     async def _gemini_embed(self, texts: list[str]) -> tuple[list[np.ndarray], str]:
+        """Rate-paced Gemini embedding client (stays cleanly under 100 RPM / 30K TPM)."""
         api_key = self.settings.get("gemini_api_key", "").strip()
         preferred = self.settings.get("gemini_embedding_model", "gemini-embedding-001").strip().removeprefix("models/")
         candidates = list(
@@ -625,14 +665,15 @@ class AIProvider:
             for model in candidates:
                 try:
                     vectors: list[np.ndarray] = []
-                    batch_size = 32
+                    # Smaller batch (10 chunks) + pacing avoids exceeding 30K TPM / 100 RPM
+                    batch_size = 10
                     for i in range(0, len(texts), batch_size):
                         batch = texts[i : i + batch_size]
                         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
                         requests_payload = [
                             {
                                 "model": f"models/{model}",
-                                "content": {"parts": [{"text": t[:6000]}]},
+                                "content": {"parts": [{"text": t[:3000]}]},
                             }
                             for t in batch
                         ]
@@ -641,12 +682,21 @@ class AIProvider:
                             params={"key": api_key},
                             json={"requests": requests_payload},
                         )
+                        if resp.status_code == 429:
+                            await asyncio.sleep(3.0)
+                            resp = await client.post(
+                                url,
+                                params={"key": api_key},
+                                json={"requests": requests_payload},
+                            )
                         if resp.status_code >= 400:
                             raise AIProviderError(_extract_http_error(resp))
                         data = resp.json()
                         for emb in data.get("embeddings", []):
                             vectors.append(np.asarray(emb["values"], dtype=np.float32))
                         self._record_usage(model, "embedding")
+                        if i + batch_size < len(texts):
+                            await asyncio.sleep(1.2)
                     if len(vectors) == len(texts):
                         return vectors, f"gemini:{model}"
                 except Exception as exc:
@@ -820,6 +870,7 @@ class AIProvider:
         max_tokens: int,
         json_mode: bool,
         task: str = "qa",
+        images: list[dict[str, Any]] | None = None,
     ) -> str:
         model = self.settings.get("openai_model", "gpt-4o-mini").strip() or "gpt-4o-mini"
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -831,7 +882,23 @@ class AIProvider:
                         "content": item.get("content", ""),
                     }
                 )
-        messages.append({"role": "user", "content": user_prompt})
+        if images:
+            content_blocks: list[dict[str, Any]] = [{"type": "text", "text": user_prompt}]
+            for img in images[:3]:
+                raw_bytes = img.get("bytes")
+                if not raw_bytes and img.get("path"):
+                    p = Path(img["path"])
+                    if p.exists():
+                        raw_bytes = p.read_bytes()
+                if raw_bytes:
+                    mime = img.get("mime_type") or "image/png"
+                    b64 = base64.b64encode(raw_bytes).decode("ascii")
+                    content_blocks.append(
+                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
+                    )
+            messages.append({"role": "user", "content": content_blocks})
+        else:
+            messages.append({"role": "user", "content": user_prompt})
 
         payload: dict[str, Any] = {
             "model": model,

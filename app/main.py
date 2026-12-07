@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.ai_provider import AIProvider
-from app.config import ALL_SUPPORTED_EXTS, DOCUMENT_TYPES, STATIC_DIR
+from app.config import ALL_SUPPORTED_EXTS, ASSETS_DIR, DOCUMENT_TYPES, STATIC_DIR
 from app.database import Database
 from app.document_studio import build_nd30_docx_bytes, generate_official_document
 from app.ingestion import ingest_uploaded_file, update_document_markdown_and_reindex
@@ -45,6 +45,7 @@ class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=4000)
     conversation_id: int | None = None
     category_filter: str | None = None
+    visual_verify: bool = False
 
 
 class SearchRequest(BaseModel):
@@ -87,6 +88,10 @@ class SettingsUpdateRequest(BaseModel):
     openai_base_url: str | None = None
     openai_model: str | None = None
     openai_embedding_model: str | None = None
+    embedding_mode: str | None = None
+    ingestion_ai_summary: str | None = None
+    extract_embedded_images: str | None = None
+    auto_visual_rag: str | None = None
     converter_engine: str | None = None
     marker_mode: str | None = None
     marker_use_llm: str | None = None
@@ -391,6 +396,28 @@ async def download_document_markdown(doc_id: int):
     )
 
 
+@app.get("/api/documents/{doc_id}/assets")
+async def get_document_assets(doc_id: int):
+    doc = db.get_document(doc_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu.")
+    return {"document": doc, "assets": db.get_document_assets(doc_id)}
+
+
+@app.get("/api/assets/file/{subpath:path}")
+async def serve_asset_file(subpath: str):
+    """Serve extracted embedded images safely (strictly bounded inside ASSETS_DIR)."""
+    base = ASSETS_DIR.resolve()
+    target = (base / subpath).resolve()
+    try:
+        is_safe = target.is_relative_to(base)
+    except AttributeError:
+        is_safe = str(target).startswith(str(base))
+    if not is_safe or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy tệp hình ảnh.")
+    return FileResponse(target)
+
+
 @app.delete("/api/documents/{doc_id}")
 async def delete_document(doc_id: int):
     removed = db.delete_document(doc_id)
@@ -405,6 +432,22 @@ async def delete_document(doc_id: int):
                     p.unlink()
                 except OSError:
                     pass
+    asset_dirs: set[Path] = set()
+    for asset_str in removed.get("asset_paths", []) or []:
+        ap = Path(asset_str)
+        if ap.exists() and ap.is_file():
+            asset_dirs.add(ap.parent)
+            try:
+                ap.unlink()
+            except OSError:
+                pass
+    base_assets = ASSETS_DIR.resolve()
+    for adir in asset_dirs:
+        try:
+            if adir.resolve() != base_assets and adir.exists() and not any(adir.iterdir()):
+                adir.rmdir()
+        except OSError:
+            pass
     return {"deleted": True, "id": doc_id, "stats": db.get_kb_stats()}
 
 
@@ -444,6 +487,7 @@ async def chat(req: ChatRequest):
         question=req.question.strip(),
         conversation_id=req.conversation_id,
         category_filter=req.category_filter,
+        visual_verify=req.visual_verify,
     )
     return {
         **result,

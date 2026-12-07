@@ -11,11 +11,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("TYT_DATA_DIR", BASE_DIR / "data"))
 UPLOAD_DIR = DATA_DIR / "uploads"
 MARKDOWN_DIR = DATA_DIR / "markdown"
+ASSETS_DIR = DATA_DIR / "assets"
 EXPORT_DIR = DATA_DIR / "exports"
 DB_PATH = DATA_DIR / "knowledge.db"
 STATIC_DIR = BASE_DIR / "static"
 
-for _directory in (DATA_DIR, UPLOAD_DIR, MARKDOWN_DIR, EXPORT_DIR):
+for _directory in (DATA_DIR, UPLOAD_DIR, MARKDOWN_DIR, ASSETS_DIR, EXPORT_DIR):
     _directory.mkdir(parents=True, exist_ok=True)
 
 SUPPORTED_EXTENSIONS: dict[str, set[str]] = {
@@ -121,6 +122,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "marker_mode": "fast",
     "marker_use_llm": "false",
     "marker_force_ocr": "false",
+    "embedding_mode": "local",
+    "ingestion_ai_summary": "false",
+    "extract_embedded_images": "true",
+    "auto_visual_rag": "true",
     "top_k_chunks": "6",
     "chunk_size": "1100",
     "chunk_overlap": "180",

@@ -173,6 +173,22 @@ class Database:
                     hit_count INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS document_assets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    document_id INTEGER NOT NULL,
+                    asset_type TEXT NOT NULL DEFAULT 'embedded_image',
+                    location TEXT NOT NULL DEFAULT '',
+                    caption TEXT NOT NULL DEFAULT '',
+                    file_path TEXT NOT NULL,
+                    rel_path TEXT NOT NULL DEFAULT '',
+                    mime_type TEXT NOT NULL DEFAULT 'image/png',
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_assets_doc_id ON document_assets(document_id);
                 """
             )
 
@@ -504,10 +520,63 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def insert_document_assets(self, doc_id: int, assets: list[dict[str, Any]]) -> None:
+        if not assets:
+            return
+        now = utc_now_iso()
+        with self.connect() as conn:
+            for item in assets:
+                conn.execute(
+                    """
+                    INSERT INTO document_assets (
+                        document_id, asset_type, location, caption,
+                        file_path, rel_path, mime_type, file_size, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        doc_id,
+                        item.get("asset_type", "embedded_image"),
+                        item.get("location", ""),
+                        item.get("caption", ""),
+                        item["file_path"],
+                        item.get("rel_path", ""),
+                        item.get("mime_type", "image/png"),
+                        int(item.get("file_size", 0)),
+                        now,
+                    ),
+                )
+
+    def get_document_assets(self, doc_id: int) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM document_assets WHERE document_id = ? ORDER BY id ASC",
+                (doc_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_assets_for_document_ids(self, doc_ids: list[int]) -> list[dict[str, Any]]:
+        if not doc_ids:
+            return []
+        placeholders = ",".join("?" for _ in doc_ids)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT a.*, d.filename AS document_name
+                FROM document_assets a
+                JOIN documents d ON d.id = a.document_id
+                WHERE a.document_id IN ({placeholders})
+                ORDER BY a.id ASC
+                """,
+                doc_ids,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def delete_document(self, doc_id: int) -> dict[str, Any] | None:
         doc = self.get_document(doc_id)
         if not doc:
             return None
+        assets = self.get_document_assets(doc_id)
+        doc["asset_paths"] = [a["file_path"] for a in assets if a.get("file_path")]
         with self.connect() as conn:
             chunk_ids = [
                 r["id"]
@@ -518,6 +587,7 @@ class Database:
             for cid in chunk_ids:
                 conn.execute("DELETE FROM chunks_fts WHERE rowid = ?", (cid,))
             conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
+            conn.execute("DELETE FROM document_assets WHERE document_id = ?", (doc_id,))
             conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
         return doc
 

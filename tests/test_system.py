@@ -602,5 +602,160 @@ def test_streaming_upload_emits_live_progress(tmp_path: Path, monkeypatch):
     assert results[0]["result"]["document"]["filename"] == "Danh_sach_thuoc.xlsx"
 
 
+def _make_docx_with_embedded_png_bytes() -> bytes:
+    """Create a real .docx containing both text and a >5KB embedded PNG chart/table image."""
+    import random
+    from PIL import Image
+
+    # Generate a noisy PNG so compressed size cleanly exceeds the 4KB icon threshold
+    rng = random.Random(42)
+    img = Image.new("RGB", (260, 180))
+    img.putdata([(rng.randint(0, 255), rng.randint(0, 255), rng.randint(0, 255)) for _ in range(260 * 180)])
+    img_buf = io.BytesIO()
+    img.save(img_buf, format="PNG")
+    img_buf.seek(0)
+    assert len(img_buf.getvalue()) > 5000
+
+    doc = DocxDocument()
+    doc.add_heading("Báo cáo biểu đồ tiêm chủng tháng 12", level=1)
+    doc.add_paragraph("Chi tiết số liệu phân bổ vắc xin theo thôn được đính kèm trong biểu đồ hình ảnh bên dưới.")
+    doc.add_picture(img_buf)
+    out = io.BytesIO()
+    doc.save(out)
+    return out.getvalue()
 
 
+def test_zero_quota_local_embedding_and_fast_summary_defaults(temp_db: Database, monkeypatch):
+    from app.ai_provider import AIProvider
+
+    # Configure a Gemini API key, but keep default embedding_mode="local" & ingestion_ai_summary="false"
+    temp_db.update_settings({"provider": "gemini", "gemini_api_key": "AIzaFakeKeyForZeroQuotaTest"})
+
+    async def _fail_if_network_called(*args, **kwargs):
+        raise AssertionError("Không được gọi Gemini API khi đang ở chế độ tải tệp 0 lượt API!")
+
+    monkeypatch.setattr(AIProvider, "_gemini_embed", _fail_if_network_called)
+    monkeypatch.setattr(AIProvider, "generate_json", _fail_if_network_called)
+
+    res = asyncio.run(
+        ingest_uploaded_file(
+            db=temp_db,
+            filename="Ke_hoach_tiem_chung.docx",
+            file_bytes=_make_sample_docx_bytes(),
+            category="Kế hoạch & Phòng dịch",
+        )
+    )
+    assert res["duplicate"] is False
+    assert res["document"]["embedding_model"] == "local-hash-384"
+    assert temp_db.get_daily_usage()["total_calls"] == 0
+
+
+def test_docx_embedded_image_extraction_and_asset_serving(tmp_path: Path, monkeypatch):
+    test_db = Database(tmp_path / "assets_test.db")
+    monkeypatch.setattr(main_module, "db", test_db)
+    client = TestClient(main_module.app)
+
+    docx_bytes = _make_docx_with_embedded_png_bytes()
+    up = client.post(
+        "/api/documents/upload",
+        files={
+            "files": (
+                "Bao_cao_co_anh.docx",
+                docx_bytes,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+        data={"category": "Báo cáo & Số liệu"},
+    )
+    assert up.status_code == 200
+    payload = up.json()["results"][0]
+    doc_id = payload["document"]["id"]
+    assert payload["assets_count"] == 1
+
+    # Check assets API
+    assets_res = client.get(f"/api/documents/{doc_id}/assets")
+    assert assets_res.status_code == 200
+    assets = assets_res.json()["assets"]
+    assert len(assets) == 1
+    rel_path = assets[0]["rel_path"]
+    disk_path = Path(assets[0]["file_path"])
+    assert disk_path.exists()
+
+    # Check Markdown links the extracted image
+    md_res = client.get(f"/api/documents/{doc_id}/markdown")
+    assert md_res.status_code == 200
+    assert f"/api/assets/file/{rel_path}" in md_res.json()["markdown"]
+
+    # Serve the extracted PNG via HTTP
+    img_res = client.get(f"/api/assets/file/{rel_path}")
+    assert img_res.status_code == 200
+    assert img_res.content.startswith(b"\x89PNG")
+
+    # Block path traversal
+    bad_res = client.get("/api/assets/file/..%2F..%2Fapp%2Fconfig.py")
+    assert bad_res.status_code == 404
+
+    # Deleting document cleans up extracted image file on disk
+    del_res = client.delete(f"/api/documents/{doc_id}")
+    assert del_res.status_code == 200
+    assert not disk_path.exists()
+
+
+def test_visual_rag_collects_embedded_images_and_passes_to_ai(tmp_path: Path, monkeypatch):
+    from app.ai_provider import AIProvider
+
+    test_db = Database(tmp_path / "visual_rag_test.db")
+    test_db.update_settings({"provider": "gemini", "gemini_api_key": "AIzaFakeKeyForVisualRag"})
+    monkeypatch.setattr(main_module, "db", test_db)
+    client = TestClient(main_module.app)
+
+    up = client.post(
+        "/api/documents/upload",
+        files={
+            "files": (
+                "Bieu_do_vac_xin.docx",
+                _make_docx_with_embedded_png_bytes(),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+        data={"category": "Báo cáo & Số liệu"},
+    )
+    assert up.status_code == 200
+    doc_id = up.json()["results"][0]["document"]["id"]
+    chunks = test_db.get_document_chunks(doc_id)
+    assert chunks
+
+    captured: dict[str, object] = {}
+
+    async def _fake_generate_json(self, **kwargs):
+        captured["images"] = kwargs.get("images")
+        captured["user_prompt"] = kwargs.get("user_prompt", "")
+        self.last_used_model = "gemini-3.5-flash-lite"
+        return {
+            "answer": "Đã soi trực tiếp biểu đồ nhúng trong tài liệu Bieu_do_vac_xin.docx.",
+            "verification": "green",
+            "answer_source": "kb_document",
+            "confidence_percent": 99,
+            "verification_reason": "Đối chiếu trực tiếp từ hình ảnh nhúng & nội dung tài liệu.",
+            "citations": [{"chunk_id": chunks[0]["id"], "quote": "biểu đồ hình ảnh bên dưới"}],
+            "missing_info": "",
+        }
+
+    monkeypatch.setattr(AIProvider, "generate_json", _fake_generate_json)
+
+    chat_res = client.post(
+        "/api/chat",
+        json={
+            "question": "Hãy đọc biểu đồ tiêm chủng phân bổ vắc xin trong tài liệu",
+            "visual_verify": True,
+        },
+    )
+    assert chat_res.status_code == 200
+    msg = chat_res.json()["assistant_message"]
+    assert captured.get("images") and len(captured["images"]) == 1  # type: ignore[arg-type]
+    assert "HÌNH ẢNH / TRANG TÀI LIỆU GỐC ĐÍNH KÈM" in str(captured.get("user_prompt"))
+    assert len(msg["retrieval_stats"].get("visual_inspected", [])) == 1
+    assert msg["verification"] == "green"
+
+    # Cleanup disk asset
+    client.delete(f"/api/documents/{doc_id}")

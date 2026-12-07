@@ -137,6 +137,17 @@
         continue;
       }
 
+      const imgMatch = trimmed.match(/^!\[([^\]]*)\]\((\/api\/assets\/file\/[^)\s]+)\)$/);
+      if (imgMatch) {
+        flushLists();
+        const alt = escapeHtml(imgMatch[1] || "Hình ảnh tài liệu");
+        const src = escapeHtml(imgMatch[2]);
+        html.push(
+          `<figure class="md-asset-figure"><img src="${src}" alt="${alt}" loading="lazy" /><figcaption>${alt}</figcaption></figure>`
+        );
+        continue;
+      }
+
       if (trimmed.startsWith("> ")) {
         flushLists();
         html.push(`<blockquote>${inlineMd(trimmed.slice(2))}</blockquote>`);
@@ -424,6 +435,9 @@
     if (stats.model_used) {
       pillParts.push(escapeHtml(stats.model_used));
     }
+    if (stats.visual_inspected && stats.visual_inspected.length) {
+      pillParts.push(`Soi gốc: ${stats.visual_inspected.length} ảnh/trang`);
+    }
     if (stats.total_chunks > 0) {
       pillParts.push(`Tra cứu ${stats.elapsed_ms || 0}ms`);
       pillParts.push(`Lọc ${stats.retrieved_chunks || 0}/${stats.total_chunks} đoạn`);
@@ -434,6 +448,14 @@
         ${pillParts.join(" • ")}
       </span>`;
     }
+
+    const visualStripHtml =
+      stats.visual_inspected && stats.visual_inspected.length
+        ? `<div class="visual-inspected-strip">
+            <strong>Đã soi trực tiếp bản gốc bằng Vision (${stats.visual_inspected.length}):</strong>
+            ${stats.visual_inspected.map((lbl) => escapeHtml(lbl)).join(" • ")}
+          </div>`
+        : "";
 
     const noteHtml =
       msg.verification_reason || msg.missing_info
@@ -483,6 +505,7 @@
           </div>
           <div class="msg-body">${renderMarkdown(msg.content)}</div>
           ${noteHtml}
+          ${visualStripHtml}
           ${citationsHtml}
         </div>
       </div>`;
@@ -493,6 +516,8 @@
     const input = $("chat-input");
     const question = input.value.trim();
     if (!question) return;
+
+    const visualVerify = Boolean($("chat-visual-verify")?.checked);
 
     state.isSendingChat = true;
     const btn = $("btn-send-chat");
@@ -510,7 +535,11 @@
     loadingEl.id = "chat-loading-row";
     loadingEl.innerHTML = `
       <div class="msg-card-ai" style="padding: 14px 18px; color: var(--text-muted); font-size: 13.5px;">
-        Đang tra cứu chỉ mục tri thức &amp; kiểm chứng độ chính xác<span class="loading-dots"></span>
+        ${
+          visualVerify
+            ? "Đang tra cứu &amp; soi trực tiếp trang/ảnh gốc bằng Gemini Vision"
+            : "Đang tra cứu chỉ mục tri thức &amp; kiểm chứng độ chính xác"
+        }<span class="loading-dots"></span>
       </div>`;
     stream.appendChild(loadingEl);
     stream.scrollTop = stream.scrollHeight;
@@ -524,6 +553,7 @@
           question,
           conversation_id: state.activeConversationId,
           category_filter: category === "all" ? null : category,
+          visual_verify: visualVerify,
         }),
       });
       state.activeConversationId = data.conversation_id;
@@ -1302,6 +1332,10 @@
     $("set-marker-mode").value = s.marker_mode || "fast";
     $("set-marker-force-ocr").checked = String(s.marker_force_ocr ?? "false").toLowerCase() === "true";
     $("set-marker-use-llm").checked = String(s.marker_use_llm ?? "false").toLowerCase() === "true";
+    $("set-embedding-mode").value = s.embedding_mode || "local";
+    $("set-extract-embedded-images").checked = String(s.extract_embedded_images ?? "true").toLowerCase() === "true";
+    $("set-auto-visual-rag").checked = String(s.auto_visual_rag ?? "true").toLowerCase() === "true";
+    $("set-ingestion-ai-summary").checked = String(s.ingestion_ai_summary ?? "false").toLowerCase() === "true";
     $("set-enable-cache").checked = String(s.enable_qa_cache ?? "true").toLowerCase() === "true";
     $("set-openai-base").value = s.openai_base_url || "https://api.openai.com/v1";
     $("set-openai-model").value = s.openai_model || "gpt-4o-mini";
@@ -1447,6 +1481,10 @@
         marker_mode: $("set-marker-mode").value,
         marker_force_ocr: $("set-marker-force-ocr").checked ? "true" : "false",
         marker_use_llm: $("set-marker-use-llm").checked ? "true" : "false",
+        embedding_mode: $("set-embedding-mode").value,
+        extract_embedded_images: $("set-extract-embedded-images").checked ? "true" : "false",
+        auto_visual_rag: $("set-auto-visual-rag").checked ? "true" : "false",
+        ingestion_ai_summary: $("set-ingestion-ai-summary").checked ? "true" : "false",
         enable_qa_cache: $("set-enable-cache").checked ? "true" : "false",
         openai_api_key: $("set-openai-key").value.trim(),
         openai_base_url: $("set-openai-base").value.trim(),

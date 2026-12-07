@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 from pathlib import Path
@@ -18,6 +19,11 @@ from app.config import (
 )
 from app.database import Database
 from app.markdown_converter import convert_file_to_markdown
+from app.visual_assets import (
+    append_assets_appendix_to_markdown,
+    extract_docx_embedded_images,
+    extract_pdf_embedded_images,
+)
 
 _LOCATION_HEADING_RE = re.compile(
     r"^(Trang\s+\d+|Sheet:\s*.+|Bảng\s+CSV.*|Slide\s+\d+.*|Mốc\s+\d.*|Phần\s+\d.*)",
@@ -251,11 +257,19 @@ def chunk_markdown(
 
 
 async def _generate_summary_and_topics(
-    filename: str, markdown_text: str, ai: AIProvider
+    filename: str,
+    markdown_text: str,
+    ai: AIProvider,
+    settings: dict[str, str] | None = None,
 ) -> tuple[str, list[str]]:
-    """Generate a concise Vietnamese summary & topic tags ONCE during ingestion."""
+    """
+    Generate a concise Vietnamese summary & topic tags ONCE during ingestion.
+    By default (ingestion_ai_summary="false"), runs 100% locally with 0 API calls
+    to preserve Gemini daily/RPM quotas during bulk uploads.
+    """
+    use_ai_summary = str((settings or {}).get("ingestion_ai_summary", "false")).lower() == "true"
     sample = markdown_text[:5000]
-    if ai.has_api_key:
+    if use_ai_summary and ai.has_api_key:
         try:
             res = await ai.generate_json(
                 system_prompt=(
@@ -276,11 +290,24 @@ async def _generate_summary_and_topics(
         except Exception:
             pass
 
-    compact = re.sub(r"[#*|`>\-]+", " ", markdown_text)
+    # Fast local summary: strip image links, prioritize headings & clean text (0 API calls)
+    cleaned_md = re.sub(r"!\[[^\]]*\]\([^)]+\)", " ", markdown_text)
+    headings = [
+        m.group(1).strip()
+        for m in re.finditer(r"^#{1,3}\s+(.+)$", cleaned_md, re.MULTILINE)
+        if not re.match(r"^(Trang\s+\d+|Hình\s+nhúng|Hình ảnh nhúng)", m.group(1).strip(), re.IGNORECASE)
+    ][:4]
+    compact = re.sub(r"[#*|`>\-]+", " ", cleaned_md)
     compact = re.sub(r"\s+", " ", compact).strip()
-    summary = compact[:240] + ("..." if len(compact) > 240 else "")
+    if headings and len(" • ".join(headings)) >= 20:
+        head_prefix = " • ".join(headings)
+        summary = f"{head_prefix} — {compact}"[:260]
+    else:
+        summary = compact[:240]
+    if len(compact) > 240:
+        summary = summary.rstrip(" .,;") + "..."
     words = re.findall(r"[A-Za-zÀ-ỹĐđ0-9/_-]{4,}", filename.rsplit(".", 1)[0])
-    topics = list(dict.fromkeys(words))[:5]
+    topics = list(dict.fromkeys(words + headings))[:5]
     return summary, topics
 
 
@@ -315,12 +342,13 @@ async def _build_indexed_chunk_records(
     if not raw_chunks:
         raise ValueError("Không trích xuất được nội dung tri thức nào từ tệp Markdown này.")
 
-    await _emit_progress(
-        on_progress,
-        "embedding",
-        70,
-        f"Đang tạo vector ngữ nghĩa cho {len(raw_chunks)} đoạn tri thức...",
+    emb_mode = (settings.get("embedding_mode") or "local").strip().lower()
+    emb_msg = (
+        f"Đang lập chỉ mục vector cục bộ (0 lượt API) cho {len(raw_chunks)} đoạn tri thức..."
+        if emb_mode != "remote"
+        else f"Đang tạo vector ngữ nghĩa (giãn nhịp chống đầy hạn mức) cho {len(raw_chunks)} đoạn..."
     )
+    await _emit_progress(on_progress, "embedding", 70, emb_msg)
 
     texts_to_embed = [
         f"{filename} | {c['location']} | {c['section_title']}\n{c['content']}"
@@ -355,10 +383,11 @@ async def ingest_uploaded_file(
     on_progress: Any | None = None,
 ) -> dict[str, Any]:
     """
-    Learn a document ONCE using the Markdown-First pipeline:
+    Learn a document ONCE using the Markdown-First + Visual Asset pipeline:
     1. Convert any format -> Canonical Markdown (.md) via datalab-to/marker & lossless parsers
-    2. Save .md persistently to data/markdown/ and SQLite
-    3. Structure-preserving table-safe chunking -> Embed -> Index into SQLite + FTS5
+    2. Extract & preserve embedded images from Word/PDF into data/assets/ + link in Markdown
+    3. Save .md persistently to data/markdown/ and SQLite
+    4. Structure-preserving table-safe chunking -> Local/Hybrid Embed -> Index into SQLite + FTS5
     """
     await _emit_progress(on_progress, "received", 8, "Kiểm tra định dạng & chống trùng lặp...")
 
@@ -399,9 +428,9 @@ async def ingest_uploaded_file(
 
     try:
         kind_hint = {
-            "pdf": "Đang chuyển PDF → Markdown (.md) (Marker / Gemini OCR)...",
+            "pdf": "Đang chuyển PDF → Markdown (.md) (Marker / pypdf)...",
             "excel": "Đang giải ô gộp Excel → Markdown (.md)...",
-            "word": "Đang chuyển Word → Markdown (.md) (bảo toàn bảng & hộp chữ)...",
+            "word": "Đang chuyển Word → Markdown (.md) (bảo toàn bảng, hộp chữ & ảnh nhúng)...",
             "ppt": "Đang chuyển PowerPoint → Markdown (.md)...",
             "image": "Đang OCR hình ảnh → Markdown (.md)...",
             "audio": "Đang bóc băng âm thanh → Markdown (.md)...",
@@ -420,16 +449,40 @@ async def ingest_uploaded_file(
         if not markdown_text or not markdown_text.strip():
             raise ValueError("Chuyển đổi sang Markdown không thu được nội dung nào.")
 
+        # Stage 1b: Extract & preserve embedded images from Word/PDF so zero visual info is lost
+        extracted_assets: list[dict[str, Any]] = []
+        extract_imgs = str(settings.get("extract_embedded_images", "true")).lower() == "true"
+        if extract_imgs and file_kind in ("word", "pdf"):
+            await _emit_progress(
+                on_progress,
+                "extracting_assets",
+                46,
+                "Đang tách & bảo toàn hình ảnh nhúng từ tệp gốc...",
+            )
+            if file_kind == "word":
+                extracted_assets = await asyncio.to_thread(
+                    extract_docx_embedded_images, stored_path, content_hash
+                )
+            elif file_kind == "pdf":
+                extracted_assets = await asyncio.to_thread(
+                    extract_pdf_embedded_images, stored_path, content_hash
+                )
+            if extracted_assets:
+                markdown_text = append_assets_appendix_to_markdown(markdown_text, extracted_assets)
+                db.insert_document_assets(doc_id, extracted_assets)
+                method = f"{method} + {len(extracted_assets)} ảnh gốc"
+
         # Save persistent .md file on disk
         safe_stem = Path(safe_name).stem or "document"
         md_file_path = MARKDOWN_DIR / f"{content_hash[:12]}_{safe_stem}.md"
         md_file_path.write_text(markdown_text, encoding="utf-8")
 
+        asset_note = f" + {len(extracted_assets)} ảnh nhúng" if extracted_assets else ""
         await _emit_progress(
             on_progress,
             "chunking",
             58,
-            f"Đã tạo Markdown ({len(markdown_text):,} ký tự) • Đang chia đoạn bảo toàn bảng...",
+            f"Đã tạo Markdown ({len(markdown_text):,} ký tự{asset_note}) • Đang chia đoạn bảo toàn bảng...",
         )
 
         # Stage 2: Markdown-aware table-safe chunking + embedding + FTS5 indexing
@@ -449,7 +502,9 @@ async def ingest_uploaded_file(
         )
         db.insert_chunks(doc_id, filename, chunk_records)
 
-        summary, key_topics = await _generate_summary_and_topics(filename, markdown_text, ai)
+        summary, key_topics = await _generate_summary_and_topics(
+            filename, markdown_text, ai, settings=settings
+        )
 
         db.complete_document(
             doc_id,
@@ -474,8 +529,9 @@ async def ingest_uploaded_file(
         return {
             "duplicate": False,
             "document": doc,
+            "assets_count": len(extracted_assets),
             "message": (
-                f"Đã chuyển '{filename}' sang chuẩn Markdown (.md) và học xong {len(chunk_records)} đoạn tri thức "
+                f"Đã chuyển '{filename}' sang chuẩn Markdown (.md){asset_note} và học xong {len(chunk_records)} đoạn tri thức "
                 f"({method})."
             ),
         }
@@ -514,7 +570,9 @@ async def update_document_markdown_and_reindex(
         settings=settings,
         ai=ai,
     )
-    summary, key_topics = await _generate_summary_and_topics(doc["filename"], cleaned_md, ai)
+    summary, key_topics = await _generate_summary_and_topics(
+        doc["filename"], cleaned_md, ai, settings=settings
+    )
 
     db.replace_document_chunks_and_markdown(
         doc_id=doc_id,
