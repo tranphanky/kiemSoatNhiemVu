@@ -511,7 +511,13 @@ def docx_to_markdown(file_path: Path) -> tuple[str, str]:
 
 def pptx_to_markdown(file_path: Path) -> tuple[str, str]:
     """Lossless PowerPoint (.pptx) to Markdown preserving slides, tables, grouped shapes, and notes."""
-    from pptx import Presentation
+    try:
+        from pptx import Presentation
+    except ImportError as exc:
+        raise ValueError(
+            "Chưa cài thư viện python-pptx (thường gặp trên Python 3.15). "
+            "Hãy chuyển slide sang PDF rồi tải lên, hoặc cài Python 3.12 để dùng đầy đủ PowerPoint + Marker."
+        ) from exc
 
     prs = Presentation(str(file_path))
     slide_blocks: list[str] = []
@@ -684,10 +690,10 @@ async def convert_file_to_markdown(
     if file_kind == "html":
         return html_to_markdown(file_path)
 
-    # 6. PDF -> datalab-to/marker primary engine (with Gemini OCR & pypdf layout fallback)
+    # 6. PDF -> datalab-to/marker primary engine, or Gemini PDF-to-Markdown when Marker unavailable / selected
     if file_kind == "pdf":
         marker_error: str | None = None
-        if engine != "native" and marker_info["available"]:
+        if engine in ("auto", "marker_all") and marker_info["available"]:
             try:
                 md = await asyncio.to_thread(
                     _run_marker_sync,
@@ -704,23 +710,28 @@ async def convert_file_to_markdown(
             except Exception as exc:
                 marker_error = str(exc)
 
-        # Fallback: pypdf layout mode + Gemini OCR if scanned PDF
-        md_pypdf, page_count, total_chars = _pypdf_layout_to_markdown(file_path)
-        if total_chars / page_count < 35:
-            if ai.has_api_key and ai.provider == "gemini":
+        # If Marker is unavailable/failed OR user chose gemini_md, use Gemini Multimodal PDF->Markdown
+        if engine == "gemini_md" or (engine != "native" and ai.has_api_key and ai.provider == "gemini"):
+            try:
                 ocr_md, method = await ai.extract_from_media(
                     file_path=file_path,
                     mime_type="application/pdf",
                     file_kind="pdf",
                     prompt=PDF_OCR_PROMPT,
                 )
-                return ocr_md, f"{method} → Markdown (OCR PDF bản quét)"
-            if not md_pypdf:
-                extra = f" (Marker lỗi: {marker_error})" if marker_error else ""
-                raise ValueError(
-                    "Tệp PDF này là bản quét dạng ảnh và không trích xuất được lớp chữ."
-                    f"{extra} Hãy kiểm tra cấu hình Marker hoặc nhập Gemini API Key."
-                )
+                if ocr_md and len(ocr_md.strip()) >= 10:
+                    return ocr_md, f"{method} → Markdown (PDF chuẩn bảng & OCR)"
+            except Exception as exc:
+                marker_error = marker_error or str(exc)
+
+        # Fallback: pypdf layout mode
+        md_pypdf, page_count, total_chars = _pypdf_layout_to_markdown(file_path)
+        if not md_pypdf:
+            extra = f" (Chi tiết: {marker_error})" if marker_error else ""
+            raise ValueError(
+                "Tệp PDF này là bản quét dạng ảnh và không trích xuất được lớp chữ."
+                f"{extra} Hãy cài Python 3.12 để dùng Marker offline hoặc nhập Google Gemini API Key trong Cài đặt."
+            )
 
         fallback_note = " (dự phòng pypdf layout)" if marker_error else f" (pypdf layout, {page_count} trang)"
         return md_pypdf, f"Chuyển đổi PDF → Markdown{fallback_note}"

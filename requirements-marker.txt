@@ -1,0 +1,4 @@
+# Optional high-accuracy offline PDF-to-Markdown (datalab-to/marker) + PowerPoint support.
+# Works best with Python 3.12 or 3.13 (prebuilt ONNX/Pillow Windows wheels).
+marker-pdf>=2.0.0
+python-pptx>=1.0.0
